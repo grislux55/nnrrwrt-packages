@@ -5,11 +5,52 @@
 
 ACTION="${1:-reload}"
 NFT_FILE="/etc/iptv.nft"
+LOCK_FILE="/var/lock/iptv-apply.lock"
+LOCK_HELD=0
+NFT_TMP=""
 
 fail() {
 	logger -t iptv "$*"
 	echo "iptv: $*" >&2
 	exit 1
+}
+
+cleanup() {
+	if [ -n "$NFT_TMP" ]; then
+		rm -f "$NFT_TMP"
+		NFT_TMP=""
+	fi
+	if [ "$LOCK_HELD" -eq 1 ]; then
+		flock -u 9 2>/dev/null || true
+		exec 9>&- 2>/dev/null || true
+		LOCK_HELD=0
+	fi
+}
+
+setup_traps() {
+	trap cleanup EXIT
+	trap 'cleanup; exit 130' INT
+	trap 'cleanup; exit 143' TERM
+}
+
+acquire_lock() {
+	local old_umask="" waited=0
+
+	mkdir -p /var/lock || fail "Cannot create lock directory"
+	old_umask="$(umask)"
+	umask 077
+	if ! exec 9>>"$LOCK_FILE"; then
+		umask "$old_umask"
+		fail "Cannot open IPTV apply lock file"
+	fi
+	umask "$old_umask"
+
+	while ! flock -x -n 9; do
+		waited=$((waited + 1))
+		[ "$waited" -ge 30 ] && fail "Another IPTV configuration apply is in progress"
+		sleep 1
+	done
+	LOCK_HELD=1
 }
 
 validate_ifname() {
@@ -135,17 +176,34 @@ resolve_igmp_port() {
 	fi
 }
 
-write_nft_rules() {
-	local tmp
+fail_closed() {
+	local reason="$1"
 
-	tmp="$(mktemp /etc/iptv.nft.XXXXXX)" || fail "Cannot create nftables staging file"
+	restore_old_lan_port
+	remove_managed_network
+	uci commit network || logger -t iptv "Cannot commit fail-closed network configuration"
+	if uci -q get firewall.luci_iptv >/dev/null; then
+		uci set firewall.luci_iptv.enabled='0'
+		uci commit firewall || logger -t iptv "Cannot commit fail-closed firewall configuration"
+	fi
+	if [ "$ACTION" != "boot" ]; then
+		ubus call network reload >/dev/null 2>&1 || logger -t iptv "netifd reload failed during fail-closed teardown"
+	fi
+	fail "$reason"
+}
+
+write_nft_rules() {
+	NFT_TMP="$(mktemp /etc/iptv.nft.XXXXXX)" || {
+		[ "$ENABLED" -eq 1 ] && fail_closed "Cannot create nftables staging file"
+		fail "Cannot create nftables staging file"
+	}
 
 	if [ "$ENABLED" -ne 1 ]; then
-		cat >"$tmp" <<'EOF'
+		cat >"$NFT_TMP" <<'EOF'
 # IPTV bridge inactive.
 EOF
 	else
-		cat >"$tmp" <<EOF
+		cat >"$NFT_TMP" <<EOF
 # Flush the table so repeated firewall reloads use the current rules.
 table bridge iptv
 flush table bridge iptv
@@ -157,7 +215,7 @@ table bridge iptv {
 		iifname "ct-iptv-svc" oifname "$LAN_PORT" counter accept
 EOF
 		if [ -n "$MULTICAST_VLAN" ]; then
-			cat >>"$tmp" <<EOF
+			cat >>"$NFT_TMP" <<EOF
 		# The multicast VLAN carries downstream IPv4 multicast to the STB.
 		iifname "ct-iptv-mc" oifname "$LAN_PORT" \
 			ether type ip ip daddr 224.0.0.0/4 counter accept
@@ -168,7 +226,7 @@ EOF
 EOF
 		fi
 		if [ "$IGMP_PORT" != 'ct-iptv-svc' ]; then
-			cat >>"$tmp" <<EOF
+			cat >>"$NFT_TMP" <<EOF
 		# IGMP Join/Leave follows the OLT-selected upstream VLAN and its GEM.
 		iifname "$LAN_PORT" oifname "$IGMP_PORT" \
 			ether type ip ip protocol igmp counter accept comment "allow-stb-igmp"
@@ -177,7 +235,7 @@ EOF
 EOF
 		fi
 
-		cat >>"$tmp" <<'EOF'
+		cat >>"$NFT_TMP" <<'EOF'
 		counter drop comment "drop-other-iptv-bridge-traffic"
 	}
 
@@ -191,13 +249,28 @@ EOF
 EOF
 	fi
 
-	if ! nft -c -f "$tmp" >/dev/null 2>&1; then
-		rm -f "$tmp"
+	if ! nft -c -f "$NFT_TMP" >/dev/null 2>&1; then
+		rm -f "$NFT_TMP"
+		NFT_TMP=""
+		[ "$ENABLED" -eq 1 ] && fail_closed "Generated nftables rules failed validation"
 		fail "Generated nftables rules failed validation"
 	fi
 
-	chmod 0644 "$tmp"
-	mv -f "$tmp" "$NFT_FILE"
+	chmod 0644 "$NFT_TMP"
+	if ! mv -f "$NFT_TMP" "$NFT_FILE"; then
+		rm -f "$NFT_TMP"
+		NFT_TMP=""
+		[ "$ENABLED" -eq 1 ] && fail_closed "Cannot install nftables rules file"
+		fail "Cannot install nftables rules file"
+	fi
+	NFT_TMP=""
+}
+
+load_nft_rules() {
+	[ "$ENABLED" -eq 1 ] || return 0
+	# Load the bridge filter before network configuration exposes br-iptv,
+	# including on boot before S19firewall and S20network start.
+	nft -f "$NFT_FILE" || fail_closed "Cannot load IPTV filter table"
 }
 
 restore_old_lan_port() {
@@ -320,14 +393,9 @@ wait_for_bridges() {
 reload_runtime() {
 	[ "$ACTION" = "boot" ] && return 0
 
-	if [ "$ENABLED" -eq 1 ]; then
-		# The bridge must be filtered from its first forwarded frame.
-		nft -f "$NFT_FILE" || fail "Cannot load IPTV filter table"
-		ubus call network reload >/dev/null || fail "netifd reload failed"
-	else
-		# The filter remains active throughout bridge teardown.
-		ubus call network reload >/dev/null || fail "netifd reload failed"
-	fi
+	# When enabled, table bridge iptv is already loaded; when disabled, it stays
+	# active throughout bridge teardown.
+	ubus call network reload >/dev/null || fail "netifd reload failed"
 
 	# firewall4 reads bridge membership from sysfs when it builds flowtable fb.
 	wait_for_bridges
@@ -337,6 +405,9 @@ reload_runtime() {
 	fi
 	/etc/init.d/firewall reload || fail "firewall4 reload failed"
 }
+
+setup_traps
+acquire_lock
 
 load_iptv_config
 config_load network
@@ -348,6 +419,7 @@ find_old_iptv_port
 validate_config
 resolve_igmp_port
 write_nft_rules
+load_nft_rules
 write_network_config
 write_firewall_config
 reload_runtime
