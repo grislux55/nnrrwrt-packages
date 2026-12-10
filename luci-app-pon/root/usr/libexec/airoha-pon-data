@@ -437,7 +437,7 @@ cmd_read()
 {
 	local target_name="$1" out_path="$2"
 
-	load_target "$target_name"
+	valid_name "$target_name" || fail "Invalid target name"
 	acquire_lock
 	trap cleanup EXIT
 	work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
@@ -456,7 +456,7 @@ cmd_export()
 {
 	local target_name="$1" size=0 sha256=""
 
-	load_target "$target_name"
+	valid_name "$target_name" || fail "Invalid target name"
 	acquire_lock
 	trap cleanup EXIT
 	work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
