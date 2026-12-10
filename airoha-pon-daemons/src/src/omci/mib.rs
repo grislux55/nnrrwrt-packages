@@ -1118,7 +1118,7 @@ impl Mib {
         if !attribute.writable
             || row_len < 8
             || request.content.is_empty()
-            || request.content.len() % row_len != 0
+            || !request.content.len().is_multiple_of(row_len)
         {
             return Response::new(request, RESULT_PARAMETER_ERROR);
         }
@@ -1383,7 +1383,9 @@ impl Mib {
                 if let Some(mgmt_vid) = self.bridge_host_vlan_for_ani_port(entity_id) {
                     for path in &paths {
                         let mut path = path.clone();
-                        path.vlan_id = mgmt_vid;
+                        if path.vlan_id == DATA_PATH_VLAN_ANY {
+                            path.vlan_id = mgmt_vid;
+                        }
                         if path.pbit_mask == 0 {
                             path.pbit_mask = u8::MAX;
                         }
@@ -1412,7 +1414,7 @@ impl Mib {
                 continue;
             };
             let before = snapshot.data_paths.len();
-            for entry in list.value.chunks_exact(2).take(count) {
+            for entry in list.value.as_chunks::<2>().0.iter().take(count) {
                 let tci = u16::from_be_bytes([entry[0], entry[1]]);
                 match operation {
                     0x03 | 0x04 | 0x0f | 0x10 | 0x16 => {
@@ -1658,7 +1660,13 @@ impl Mib {
                 continue;
             }
             let ipv6_address = attr_ipv6(entity, 5);
-            let prefix_length = if ipv6_address == "::" { 0 } else { 64 };
+            let prefix_length = ipv6_on_link_prefix_length(entity).unwrap_or_else(|| {
+                if ipv6_address == "::" {
+                    0
+                } else {
+                    64
+                }
+            });
             let current_addresses = entity
                 .attributes
                 .get(&9)
@@ -1702,9 +1710,9 @@ impl Mib {
                 current_gateway,
                 current_primary_dns,
                 current_secondary_dns,
-                domain_name: attr_text(entity, 12),
-                host_name: attr_text(entity, 13),
-                relay_tag_mode: attr_u16(entity, 14).unwrap_or(0xffff),
+                domain_name: String::new(),
+                host_name: String::new(),
+                relay_tag_mode: attr_u16(entity, 15).unwrap_or(0xffff),
             });
         }
 
@@ -1939,7 +1947,12 @@ impl Mib {
         let ani_port = self
             .entities
             .get(&(CLASS_MAC_BRIDGE_PORT_CONFIG_DATA, ani_port_id))?;
+        let ani_tp_type = attr_u8(ani_port, 3);
+        if !matches!(ani_tp_type, 3 | 5) {
+            return None;
+        }
         let bridge_id = attr_u16(ani_port, 1)?;
+        let mut mgmt_vid = None;
         for (&(class_id, port_id), port) in &self.entities {
             if class_id != CLASS_MAC_BRIDGE_PORT_CONFIG_DATA || port_id == ani_port_id {
                 continue;
@@ -1948,6 +1961,17 @@ impl Mib {
                 continue;
             }
             let tp_type = attr_u8(port, 3);
+            /*
+             * Only narrow an unfiltered ANI port to the IP host management VLAN when the
+             * bridge is dedicated to ANI (3/5) and IP host (4/13) ports. Shared bridges that
+             * also carry UNI/VEIP or other ports must keep DATA_PATH_VLAN_ANY.
+             */
+            if !matches!(tp_type, 3 | 4 | 5 | 13) {
+                return None;
+            }
+            if mgmt_vid.is_some() {
+                continue;
+            }
             let Some(tp_pointer) = attr_u16(port, 4) else {
                 continue;
             };
@@ -1958,14 +1982,15 @@ impl Mib {
                 _ => continue,
             };
             if let Some(vid) = self.vlan_for_bridge_port(port_id, tp_type, Some(tp_pointer)) {
-                return Some(vid);
+                mgmt_vid = Some(vid);
+                continue;
             }
             let assoc_type = if host_class == CLASS_IPV6_HOST_CONFIG_DATA { 9 } else { 4 };
             if let Some(vid) = self.extended_vlan_for_target(assoc_type, tp_pointer) {
-                return Some(vid);
+                mgmt_vid = Some(vid);
             }
         }
-        None
+        mgmt_vid
     }
 
     fn vlan_for_bridge_port(
@@ -2086,6 +2111,20 @@ fn attr_ipv6(entity: &ManagedEntity, index: u8) -> String {
     format_ipv6(bytes)
 }
 
+fn ipv6_on_link_prefix_length(entity: &ManagedEntity) -> Option<u8> {
+    for attr_idx in [14u8, 13u8] {
+        let Some(attr) = entity.attributes.get(&attr_idx) else {
+            continue;
+        };
+        for row in attr.table_rows.values() {
+            if row.len() == 17 && (1..=128).contains(&row[0]) {
+                return Some(row[0]);
+            }
+        }
+    }
+    None
+}
+
 fn eui64_link_local(mac: &[u8; 6]) -> [u8; 16] {
     [
         0xfe, 0x80, 0, 0, 0, 0, 0, 0,
@@ -2100,7 +2139,7 @@ fn first_filter_vlan(filter: &ManagedEntity) -> Option<u16> {
     }
     let count = attr_u8(filter, 3).min(12) as usize;
     let list = filter.attributes.get(&1)?;
-    for entry in list.value.chunks_exact(2).take(count) {
+    for entry in list.value.as_chunks::<2>().0.iter().take(count) {
         let vid = u16::from_be_bytes([entry[0], entry[1]]) & 0x0fff;
         if (1..=4094).contains(&vid) {
             return Some(vid);
@@ -2109,31 +2148,57 @@ fn first_filter_vlan(filter: &ManagedEntity) -> Option<u16> {
     None
 }
 
-fn collect_extended_vlan_primary_vid(row: &[u8]) -> Option<u16> {
+fn parse_extended_vlan_word(row: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes([
+        row[offset],
+        row[offset + 1],
+        row[offset + 2],
+        row[offset + 3],
+    ])
+}
+
+fn extended_vlan_is_discard(row: &[u8]) -> bool {
     if row.len() != 16 {
+        return true;
+    }
+    let treatment_outer = parse_extended_vlan_word(row, 8);
+    // G.988 9.3.13: Word 2 bits 31..30 encode treatment tags to remove; 3 discards the frame.
+    ((treatment_outer >> 30) & 0x03) == 3
+}
+
+fn extended_vlan_treatment_vid(word: u32) -> Option<u16> {
+    // G.988 9.3.13: bits 19..16 encode treatment priority; 15 means do not add a tag.
+    let priority = (word >> 16) & 0x0f;
+    if priority == 15 {
+        return None;
+    }
+    // Bits 15..3 encode treatment VID; 4096/4097 copy inner/outer VID and >= 4095 are non-VID.
+    let vid = ((word >> 3) & 0x1fff) as u16;
+    (1..=4094).contains(&vid).then_some(vid)
+}
+
+fn extended_vlan_filter_vid(word: u32) -> Option<u16> {
+    // G.988 9.3.13: bits 31..28 encode filter priority; 14 (default) and 15 (no tag) ignore VID.
+    let priority = (word >> 28) & 0x0f;
+    if priority >= 14 {
+        return None;
+    }
+    // Bits 27..15 encode filter VID; 4096 means do not filter on VID.
+    let vid = ((word >> 15) & 0x1fff) as u16;
+    (1..=4094).contains(&vid).then_some(vid)
+}
+
+fn collect_extended_vlan_primary_vid(row: &[u8]) -> Option<u16> {
+    if extended_vlan_is_discard(row) {
         return None;
     }
     for offset in [8usize, 12] {
-        let word = u32::from_be_bytes([
-            row[offset],
-            row[offset + 1],
-            row[offset + 2],
-            row[offset + 3],
-        ]);
-        let vid = ((word >> 3) & 0x1fff) as u16;
-        if (1..=4094).contains(&vid) {
+        if let Some(vid) = extended_vlan_treatment_vid(parse_extended_vlan_word(row, offset)) {
             return Some(vid);
         }
     }
     for offset in [0usize, 4] {
-        let word = u32::from_be_bytes([
-            row[offset],
-            row[offset + 1],
-            row[offset + 2],
-            row[offset + 3],
-        ]);
-        let vid = ((word >> 15) & 0x1fff) as u16;
-        if (1..=4094).contains(&vid) {
+        if let Some(vid) = extended_vlan_filter_vid(parse_extended_vlan_word(row, offset)) {
             return Some(vid);
         }
     }
@@ -2149,25 +2214,16 @@ fn omci_text(value: &[u8]) -> String {
 }
 
 fn collect_extended_vlan_ids(row: &[u8], output: &mut BTreeSet<u16>) {
-    if row.len() != 16 {
+    if extended_vlan_is_discard(row) {
         return;
     }
-    for offset in [0usize, 4, 8, 12] {
-        let word = u32::from_be_bytes([
-            row[offset],
-            row[offset + 1],
-            row[offset + 2],
-            row[offset + 3],
-        ]);
-        let vid = ((word >> 3) & 0x1fff) as u16;
-        // Filter fields place VID in bits 27..15; treatment fields use bits 15..3.
-        // Values 4096 and 4097 encode copy and don't-care operations.
-        let vid = if offset < 8 {
-            ((word >> 15) & 0x1fff) as u16
-        } else {
-            vid
-        };
-        if (1..=4094).contains(&vid) {
+    for offset in [0usize, 4] {
+        if let Some(vid) = extended_vlan_filter_vid(parse_extended_vlan_word(row, offset)) {
+            output.insert(vid);
+        }
+    }
+    for offset in [8usize, 12] {
+        if let Some(vid) = extended_vlan_treatment_vid(parse_extended_vlan_word(row, offset)) {
             output.insert(vid);
         }
     }
@@ -2330,7 +2386,7 @@ mod tests {
             .contains_key(&(CLASS_ENHANCED_SECURITY_CONTROL, 0)));
         assert!(!mib.entities[&(CLASS_OMCI, 0)].attributes[&1]
             .table_rows
-            .contains_key(&CLASS_ENHANCED_SECURITY_CONTROL.to_be_bytes().to_vec()));
+            .contains_key(CLASS_ENHANCED_SECURITY_CONTROL.to_be_bytes().as_slice()));
 
         let content = [1u8];
         let set = Request {
@@ -3031,7 +3087,7 @@ mod tests {
         ext.attributes.get_mut(&1).unwrap().value = vec![9];
         ext.attributes.get_mut(&7).unwrap().value = IPV6_HOST_DEFAULT_ENTITY.to_be_bytes().to_vec();
         let mut row = [0u8; 16];
-        row[8..12].copy_from_slice(&((47u32 << 3) | 0x0000_0000).to_be_bytes());
+        row[8..12].copy_from_slice(&(47u32 << 3).to_be_bytes());
         ext.attributes
             .get_mut(&6)
             .unwrap()
@@ -3039,5 +3095,311 @@ mod tests {
             .insert(row[..8].to_vec(), row.to_vec());
         ext_mib.insert(CLASS_EXTENDED_VLAN_TAGGING, 0x401, ext);
         assert_eq!(ext_mib.tr069_snapshot().management_vlan, Some(47));
+    }
+
+    #[test]
+    fn shared_veip_and_ip_host_bridge_preserves_wildcard_data_path() {
+        let mut mib = Mib::from_identity(&IdentityConfig::default());
+
+        mib.insert(
+            CLASS_TCONT,
+            0x8000,
+            ManagedEntity::default().read_write(1, 100u16.to_be_bytes().to_vec()),
+        );
+        for (ctp_id, gem_id, iwtp_id) in [
+            (0x101u16, 1001u16, 0x201u16),
+            (0x102, 1002, 0x202),
+            (0x103, 1003, 0x203),
+        ] {
+            mib.insert(
+                CLASS_GEM_PORT_NETWORK_CTP,
+                ctp_id,
+                ManagedEntity::default()
+                    .read_write(1, gem_id.to_be_bytes().to_vec())
+                    .read_write(2, 0x8000u16.to_be_bytes().to_vec())
+                    .read_write(3, vec![3]),
+            );
+            mib.insert(
+                CLASS_GEM_INTERWORKING_TP,
+                iwtp_id,
+                ManagedEntity::default().read_write(1, ctp_id.to_be_bytes().to_vec()),
+            );
+        }
+
+        // Bridge 1: shared VEIP (tp_type=11) + IP host (tp_type=4, VID 46) + unfiltered ANI.
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x301,
+            ManagedEntity::default()
+                .read_write(1, 1u16.to_be_bytes().to_vec())
+                .read_write(3, vec![5])
+                .read_write(4, 0x201u16.to_be_bytes().to_vec()),
+        );
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x302,
+            ManagedEntity::default()
+                .read_write(1, 1u16.to_be_bytes().to_vec())
+                .read_write(3, vec![4])
+                .read_write(4, IP_HOST_DEFAULT_ENTITY.to_be_bytes().to_vec()),
+        );
+        let mut vlan46 = vec![0; 24];
+        vlan46[..2].copy_from_slice(&46u16.to_be_bytes());
+        mib.insert(
+            CLASS_VLAN_TAGGING_FILTER,
+            0x302,
+            ManagedEntity::default()
+                .read_write(1, vlan46)
+                .read_write(2, vec![0x03])
+                .read_write(3, vec![1]),
+        );
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x303,
+            ManagedEntity::default()
+                .read_write(1, 1u16.to_be_bytes().to_vec())
+                .read_write(3, vec![11])
+                .read_write(4, VEIP_ENTITY.to_be_bytes().to_vec()),
+        );
+
+        // Bridge 2: shared PPTP Ethernet UNI (tp_type=1) + IPv6 host (tp_type=13, VID 47) + unfiltered ANI.
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x311,
+            ManagedEntity::default()
+                .read_write(1, 2u16.to_be_bytes().to_vec())
+                .read_write(3, vec![5])
+                .read_write(4, 0x202u16.to_be_bytes().to_vec()),
+        );
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x312,
+            ManagedEntity::default()
+                .read_write(1, 2u16.to_be_bytes().to_vec())
+                .read_write(3, vec![1])
+                .read_write(4, 1u16.to_be_bytes().to_vec()),
+        );
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x313,
+            ManagedEntity::default()
+                .read_write(1, 2u16.to_be_bytes().to_vec())
+                .read_write(3, vec![13])
+                .read_write(4, IPV6_HOST_DEFAULT_ENTITY.to_be_bytes().to_vec()),
+        );
+        let mut vlan47 = vec![0; 24];
+        vlan47[..2].copy_from_slice(&47u16.to_be_bytes());
+        mib.insert(
+            CLASS_VLAN_TAGGING_FILTER,
+            0x313,
+            ManagedEntity::default()
+                .read_write(1, vlan47)
+                .read_write(2, vec![0x03])
+                .read_write(3, vec![1]),
+        );
+
+        // Bridge 3: dedicated IP host bridge (no UNI/VEIP) narrows unfiltered ANI to VID 48.
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x321,
+            ManagedEntity::default()
+                .read_write(1, 3u16.to_be_bytes().to_vec())
+                .read_write(3, vec![5])
+                .read_write(4, 0x203u16.to_be_bytes().to_vec()),
+        );
+        mib.insert(
+            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
+            0x322,
+            ManagedEntity::default()
+                .read_write(1, 3u16.to_be_bytes().to_vec())
+                .read_write(3, vec![4])
+                .read_write(4, IP_HOST_DEFAULT_ENTITY.to_be_bytes().to_vec()),
+        );
+        let mut vlan48 = vec![0; 24];
+        vlan48[..2].copy_from_slice(&48u16.to_be_bytes());
+        mib.insert(
+            CLASS_VLAN_TAGGING_FILTER,
+            0x322,
+            ManagedEntity::default()
+                .read_write(1, vlan48)
+                .read_write(2, vec![0x03])
+                .read_write(3, vec![1]),
+        );
+
+        let prov = mib.provisioning_snapshot();
+        assert!(prov
+            .data_paths
+            .iter()
+            .any(|p| p.gem_id == 1001 && p.vlan_id == DATA_PATH_VLAN_ANY));
+        assert!(!prov
+            .data_paths
+            .iter()
+            .any(|p| p.gem_id == 1001 && p.vlan_id == 46));
+        assert!(prov
+            .data_paths
+            .iter()
+            .any(|p| p.gem_id == 1002 && p.vlan_id == DATA_PATH_VLAN_ANY));
+        assert!(!prov
+            .data_paths
+            .iter()
+            .any(|p| p.gem_id == 1002 && p.vlan_id == 47));
+        assert!(prov
+            .data_paths
+            .iter()
+            .any(|p| p.gem_id == 1003 && p.vlan_id == 48));
+        assert!(!prov
+            .data_paths
+            .iter()
+            .any(|p| p.gem_id == 1003 && p.vlan_id == DATA_PATH_VLAN_ANY));
+    }
+
+    #[test]
+    fn me347_g988_attrs_12_to_15_schema_and_prefix_length() {
+        let def = schema::managed_entity(CLASS_IPV6_HOST_CONFIG_DATA).expect("ME 347 defined");
+        let attr = |idx: u8| {
+            def.attributes
+                .iter()
+                .find(|a| a.index == idx)
+                .expect("attribute present")
+        };
+        assert_eq!(attr(12).access, AttributeAccess::ReadOnly);
+        assert_eq!(attr(12).kind, AttributeKind::Scalar { length: 25 });
+        assert_eq!(attr(13).access, AttributeAccess::ReadWrite);
+        assert_eq!(attr(13).kind, AttributeKind::Table { row_length: 17 });
+        assert_eq!(attr(14).access, AttributeAccess::ReadOnly);
+        assert_eq!(attr(14).kind, AttributeKind::Table { row_length: 17 });
+        assert_eq!(attr(15).access, AttributeAccess::ReadWrite);
+        assert_eq!(attr(15).kind, AttributeKind::Scalar { length: 2 });
+        assert_eq!(attr(15).default, &[0xff, 0xff]);
+
+        let mut mib = Mib::from_identity(&IdentityConfig::default());
+        // Populate Attr 12 (DUID) with printable bytes and ensure domain_name/host_name stay empty.
+        mib.entities
+            .get_mut(&(CLASS_IPV6_HOST_CONFIG_DATA, IPV6_HOST_DEFAULT_ENTITY))
+            .unwrap()
+            .attributes
+            .get_mut(&12)
+            .unwrap()
+            .value = fixed_width(b"duid-should-not-leak", 25);
+
+        let initial = mib.tr069_snapshot();
+        assert_eq!(initial.ipv6_hosts[0].domain_name, "");
+        assert_eq!(initial.ipv6_hosts[0].host_name, "");
+        assert_eq!(initial.ipv6_hosts[0].prefix_length, 0);
+        assert_eq!(initial.ipv6_hosts[0].relay_tag_mode, 0xffff);
+
+        // Set Attr 15 (Relay agent options, mask 0x0002) and Attr 13 (On-link prefix, mask 0x0008).
+        let relay = 0x0003u16.to_be_bytes();
+        let set_relay = Request {
+            encoding: super::super::protocol::Encoding::Baseline,
+            tci: 40,
+            message_type: 0x48,
+            action: ACTION_SET,
+            class_id: CLASS_IPV6_HOST_CONFIG_DATA,
+            entity_id: IPV6_HOST_DEFAULT_ENTITY,
+            attribute_mask: attribute_bit(15).unwrap(),
+            payload: &relay,
+            content: &relay,
+        };
+        assert_eq!(mib.dispatch(&set_relay).result(), Some(RESULT_SUCCESS));
+
+        let mut prefix_row_13 = [0u8; 17];
+        prefix_row_13[0] = 56;
+        prefix_row_13[1..9].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0xaa, 0xbb, 0xcc, 0x00]);
+        let set_prefix = Request {
+            encoding: super::super::protocol::Encoding::Baseline,
+            tci: 41,
+            message_type: 0x48,
+            action: ACTION_SET,
+            class_id: CLASS_IPV6_HOST_CONFIG_DATA,
+            entity_id: IPV6_HOST_DEFAULT_ENTITY,
+            attribute_mask: attribute_bit(13).unwrap(),
+            payload: &prefix_row_13,
+            content: &prefix_row_13,
+        };
+        assert_eq!(mib.dispatch(&set_prefix).result(), Some(RESULT_SUCCESS));
+
+        let after_attr13 = mib.tr069_snapshot();
+        assert_eq!(after_attr13.ipv6_hosts[0].relay_tag_mode, 3);
+        assert_eq!(after_attr13.ipv6_hosts[0].prefix_length, 56);
+        assert_eq!(after_attr13.ipv6_hosts[0].domain_name, "");
+        assert_eq!(after_attr13.ipv6_hosts[0].host_name, "");
+
+        // Attr 14 (Current on-link prefix table) takes precedence over Attr 13.
+        let mut prefix_row_14 = [0u8; 17];
+        prefix_row_14[0] = 48;
+        prefix_row_14[1..7].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0x12, 0x34]);
+        mib.entities
+            .get_mut(&(CLASS_IPV6_HOST_CONFIG_DATA, IPV6_HOST_DEFAULT_ENTITY))
+            .unwrap()
+            .attributes
+            .get_mut(&14)
+            .unwrap()
+            .table_rows
+            .insert(vec![0, 1], prefix_row_14.to_vec());
+
+        let after_attr14 = mib.tr069_snapshot();
+        assert_eq!(after_attr14.ipv6_hosts[0].prefix_length, 48);
+    }
+
+    #[test]
+    fn me171_skips_discard_rules_and_do_not_add_tag_treatment() {
+        let make_row = |w0: u32, w1: u32, w2: u32, w3: u32| -> [u8; 16] {
+            let mut row = [0u8; 16];
+            row[0..4].copy_from_slice(&w0.to_be_bytes());
+            row[4..8].copy_from_slice(&w1.to_be_bytes());
+            row[8..12].copy_from_slice(&w2.to_be_bytes());
+            row[12..16].copy_from_slice(&w3.to_be_bytes());
+            row
+        };
+
+        // Discard rule (treatment tags_to_remove == 3) must yield no VIDs.
+        let discard = make_row(
+            (15 << 28) | (4096 << 15),
+            (8 << 28) | (100 << 15),
+            (3 << 30) | (200 << 3),
+            300 << 3,
+        );
+        assert_eq!(collect_extended_vlan_primary_vid(&discard), None);
+        let mut ids = BTreeSet::new();
+        collect_extended_vlan_ids(&discard, &mut ids);
+        assert!(ids.is_empty());
+
+        // Treatment outer priority == 15 ("do not add tag") ignores bogus outer VID 999
+        // and uses inner treatment VID 46 instead.
+        let no_outer_tag = make_row(
+            (15 << 28) | (555 << 15),
+            (15 << 28) | (666 << 15),
+            (15 << 16) | (999 << 3),
+            46 << 3,
+        );
+        assert_eq!(collect_extended_vlan_primary_vid(&no_outer_tag), Some(46));
+        ids.clear();
+        collect_extended_vlan_ids(&no_outer_tag, &mut ids);
+        assert_eq!(ids, BTreeSet::from([46]));
+
+        // Both treatment priorities == 15 ignore treatment VIDs and fall back to active filter VID 41.
+        let passthrough = make_row(
+            (15 << 28) | (4096 << 15),
+            (8 << 28) | (41 << 15),
+            (15 << 16) | (888 << 3),
+            (15 << 16) | (777 << 3),
+        );
+        assert_eq!(collect_extended_vlan_primary_vid(&passthrough), Some(41));
+        ids.clear();
+        collect_extended_vlan_ids(&passthrough, &mut ids);
+        assert_eq!(ids, BTreeSet::from([41]));
+
+        // Treatment VID 4096 (copy) and 4095 (reserved) are skipped.
+        let copy_and_reserved = make_row(
+            (15 << 28) | (4096 << 15),
+            (15 << 28) | (4096 << 15),
+            4096 << 3,
+            4095 << 3,
+        );
+        assert_eq!(collect_extended_vlan_primary_vid(&copy_and_reserved), None);
+        ids.clear();
+        collect_extended_vlan_ids(&copy_and_reserved, &mut ids);
+        assert!(ids.is_empty());
     }
 }

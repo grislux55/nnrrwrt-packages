@@ -28,7 +28,7 @@ const RECEIVE_BUFFER_LEN: usize = 2048;
 pub use self::config::OamConfig;
 
 pub fn run_agent(interface: &str, config: OamConfig, control_socket: &Path) -> io::Result<()> {
-    let source_mac = epon_registration_mac(interface)?;
+    let mut source_mac = epon_registration_mac(interface)?;
     let socket = PacketSocket::open(interface)?;
     let service_ready = parent_xpon_attribute(interface, "service_ready")?;
     publish_service_ready(service_ready.as_deref(), false);
@@ -56,6 +56,7 @@ pub fn run_agent(interface: &str, config: OamConfig, control_socket: &Path) -> i
             Ok(frame) => frame,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) if line_is_down(&error) && socket.interface_present() => {
+                source_mac = current_source_mac(interface, source_mac);
                 status.record_event("line", "PON control netdev is down".to_owned());
                 continue;
             }
@@ -73,6 +74,14 @@ pub fn run_agent(interface: &str, config: OamConfig, control_socket: &Path) -> i
             }
         };
         status.record_rx(pdu.code);
+
+        // Refresh the active registration MAC dynamically so MAC clones applied
+        // after startup (e.g. by netifd at START=20) take effect immediately.
+        let active_mac = current_source_mac(interface, source_mac);
+        if active_mac != source_mac {
+            source_mac = active_mac;
+            status.record_event("line", "OAM source MAC updated".to_owned());
+        }
 
         let response = match pdu.code {
             CODE_INFORMATION => {
@@ -153,11 +162,40 @@ pub fn run_agent(interface: &str, config: OamConfig, control_socket: &Path) -> i
     }
 }
 
+fn current_source_mac(interface: &str, fallback: [u8; 6]) -> [u8; 6] {
+    select_source_mac(epon_registration_mac(interface), fallback)
+}
+
+fn select_source_mac(read: io::Result<[u8; 6]>, fallback: [u8; 6]) -> [u8; 6] {
+    match read {
+        Ok(mac) if mac != [0; 6] => mac,
+        _ => fallback,
+    }
+}
+
 fn publish_service_ready(path: Option<&Path>, ready: bool) {
     let Some(path) = path else {
         return;
     };
     if let Err(error) = fs::write(path, if ready { "1\n" } else { "0\n" }) {
         println!("PON service LED state update failed: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_source_mac_updates_and_falls_back_safely() {
+        let initial = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let cloned = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
+
+        assert_eq!(select_source_mac(Ok(cloned), initial), cloned);
+        assert_eq!(select_source_mac(Ok([0; 6]), initial), initial);
+        assert_eq!(
+            select_source_mac(Err(io::Error::from(io::ErrorKind::NotFound)), initial),
+            initial
+        );
     }
 }

@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,9 @@ use super::provisioning::{DataPathGraph, ProvisioningSnapshot, Tr069Provisioning
 
 const CONTROL_PROTOCOL_VERSION: u8 = 1;
 const EVENT_CAPACITY: usize = 256;
+const MAX_SNAPSHOT_TEMP_ATTEMPTS: usize = 64;
+
+static SNAPSHOT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 struct Transaction {
@@ -573,142 +577,50 @@ fn now_ms() -> u128 {
         .as_millis()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use super::super::provisioning::{
-        IpHostFamily, Ipv4HostSnapshot, Ipv6HostSnapshot, TcpUdpConfigSnapshot,
-        Tr069ServerSnapshot,
-    };
-
-    #[test]
-    fn tr069_socket_and_atomic_snapshot_file_match_contract() {
-        let pid = std::process::id();
-        let dir = std::env::temp_dir().join(format!("airoha-pond-test-{pid}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let sock_path = dir.join("airoha-pond.line0.sock");
-        let snap_path = dir.join("airoha-pond-tr069.line0.json");
-
-        let hub = StatusHub::new("line0", "omci0", false, Some(snap_path.clone()));
-        let _server = start_server(&sock_path, hub.clone()).unwrap();
-
-        let tr069 = Tr069ProvisioningSnapshot {
-            management_vlan: Some(46),
-            ipv4_hosts: vec![Ipv4HostSnapshot {
-                entity_id: 1,
-                mac_address: "02:11:22:33:44:55".to_owned(),
-                ip_options: 1,
-                ip_address: "0.0.0.0".to_owned(),
-                mask: "0.0.0.0".to_owned(),
-                gateway: "0.0.0.0".to_owned(),
-                primary_dns: "0.0.0.0".to_owned(),
-                secondary_dns: "0.0.0.0".to_owned(),
-                current_address: "10.0.0.2".to_owned(),
-                current_mask: "255.255.255.0".to_owned(),
-                current_gateway: "10.0.0.1".to_owned(),
-                current_primary_dns: "10.0.0.53".to_owned(),
-                current_secondary_dns: "0.0.0.0".to_owned(),
-                domain_name: "example.invalid".to_owned(),
-                host_name: "cpe-test".to_owned(),
-                relay_tag_mode: 0xffff,
-            }],
-            ipv6_hosts: vec![Ipv6HostSnapshot {
-                entity_id: 2,
-                mac_address: "02:11:22:33:44:55".to_owned(),
-                ip_options: 7,
-                ipv6_address: "2001:db8::10".to_owned(),
-                prefix_length: 64,
-                gateway: "fe80::1".to_owned(),
-                primary_dns: "2001:db8::53".to_owned(),
-                secondary_dns: "::".to_owned(),
-                current_addresses: vec!["2001:db8::10".to_owned()],
-                current_gateway: "fe80::1".to_owned(),
-                current_primary_dns: "2001:db8::53".to_owned(),
-                current_secondary_dns: "::".to_owned(),
-                domain_name: "example.invalid".to_owned(),
-                host_name: "cpe-test".to_owned(),
-                relay_tag_mode: 0xffff,
-            }],
-            tcp_udp_configs: vec![TcpUdpConfigSnapshot {
-                entity_id: 1,
-                port: 7547,
-                protocol: 6,
-                tos_diffserv: 0,
-                ip_host_pointer: 2,
-                ip_host_family: IpHostFamily::Ipv6,
-            }],
-            tr069_servers: vec![Tr069ServerSnapshot {
-                entity_id: 0,
-                admin_state: true,
-                acs_url: "https://acs.example.invalid:9443/cwmp".to_owned(),
-                associated_tag: 1,
-                tcp_udp_pointer: Some(1),
-                ip_host_pointer: Some(2),
-                ip_host_family: IpHostFamily::Ipv6,
-                auth_method: 1,
-                acs_username: "synthetic-user".to_owned(),
-                acs_password: "synthetic-\"pass\"".to_owned(),
-                acs_username_present: true,
-                acs_password_present: true,
-            }],
-        };
-
-        hub.record_provisioning(
-            ProvisioningSnapshot::default(),
-            DataPathGraph::default(),
-            BackendStatus::default(),
-            tr069,
-        );
-
-        let meta = fs::metadata(&snap_path).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-        let file_json = fs::read_to_string(&snap_path).unwrap();
-
-        let mut stream = UnixStream::connect(&sock_path).unwrap();
-        writeln!(stream, "TR069 1").unwrap();
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
-        let mut sock_json = String::new();
-        std::io::Read::read_to_string(&mut stream, &mut sock_json).unwrap();
-
-        assert_eq!(file_json.trim(), sock_json.trim());
-        for expected in [
-            "\"protocol_version\":1",
-            "\"line\":\"line0\"",
-            "\"management_vlan\":46",
-            "\"ipv4_hosts\":[",
-            "\"ipv6_hosts\":[",
-            "\"tcp_udp_configs\":[",
-            "\"tr069_servers\":[",
-            "\"ip_host_family\":\"ipv6\"",
-            "\"acs_url\":\"https://acs.example.invalid:9443/cwmp\"",
-            "\"acs_password\":\"synthetic-\\\"pass\\\"\"",
-        ] {
-            assert!(sock_json.contains(expected), "missing {expected} in {sock_json}");
-        }
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
-
 pub fn write_tr069_snapshot(path: &Path, json: &str) -> io::Result<()> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("tr069-snapshot.json");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp_path)?;
-    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
-    file.write_all(json.as_bytes())?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp_path, path)
+    let pid = std::process::id();
+    let mut created = None;
+    for _ in 0..MAX_SNAPSHOT_TEMP_ATTEMPTS {
+        let seq = SNAPSHOT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!(".{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let Some((tmp_path, mut file)) = created else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "exhausted temporary snapshot file names",
+        ));
+    };
+
+    let result = (|| -> io::Result<()> {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(json.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, path)
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    result
 }
 
 fn tr069_json(inner: &Inner) -> String {
@@ -865,4 +777,161 @@ fn tr069_json(inner: &Inner) -> String {
         tcp_udp_configs,
         tr069_servers
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::provisioning::{
+        IpHostFamily, Ipv4HostSnapshot, Ipv6HostSnapshot, TcpUdpConfigSnapshot,
+        Tr069ServerSnapshot,
+    };
+    use super::*;
+
+    #[test]
+    fn tr069_socket_and_atomic_snapshot_file_match_contract() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("airoha-pond-test-{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join("airoha-pond.line0.sock");
+        let snap_path = dir.join("airoha-pond-tr069.line0.json");
+
+        let hub = StatusHub::new("line0", "omci0", false, Some(snap_path.clone()));
+        let _server = start_server(&sock_path, hub.clone()).unwrap();
+
+        let tr069 = Tr069ProvisioningSnapshot {
+            management_vlan: Some(46),
+            ipv4_hosts: vec![Ipv4HostSnapshot {
+                entity_id: 1,
+                mac_address: "02:11:22:33:44:55".to_owned(),
+                ip_options: 1,
+                ip_address: "0.0.0.0".to_owned(),
+                mask: "0.0.0.0".to_owned(),
+                gateway: "0.0.0.0".to_owned(),
+                primary_dns: "0.0.0.0".to_owned(),
+                secondary_dns: "0.0.0.0".to_owned(),
+                current_address: "10.0.0.2".to_owned(),
+                current_mask: "255.255.255.0".to_owned(),
+                current_gateway: "10.0.0.1".to_owned(),
+                current_primary_dns: "10.0.0.53".to_owned(),
+                current_secondary_dns: "0.0.0.0".to_owned(),
+                domain_name: "example.invalid".to_owned(),
+                host_name: "cpe-test".to_owned(),
+                relay_tag_mode: 0xffff,
+            }],
+            ipv6_hosts: vec![Ipv6HostSnapshot {
+                entity_id: 2,
+                mac_address: "02:11:22:33:44:55".to_owned(),
+                ip_options: 7,
+                ipv6_address: "2001:db8::10".to_owned(),
+                prefix_length: 64,
+                gateway: "fe80::1".to_owned(),
+                primary_dns: "2001:db8::53".to_owned(),
+                secondary_dns: "::".to_owned(),
+                current_addresses: vec!["2001:db8::10".to_owned()],
+                current_gateway: "fe80::1".to_owned(),
+                current_primary_dns: "2001:db8::53".to_owned(),
+                current_secondary_dns: "::".to_owned(),
+                domain_name: "example.invalid".to_owned(),
+                host_name: "cpe-test".to_owned(),
+                relay_tag_mode: 0xffff,
+            }],
+            tcp_udp_configs: vec![TcpUdpConfigSnapshot {
+                entity_id: 1,
+                port: 7547,
+                protocol: 6,
+                tos_diffserv: 0,
+                ip_host_pointer: 2,
+                ip_host_family: IpHostFamily::Ipv6,
+            }],
+            tr069_servers: vec![Tr069ServerSnapshot {
+                entity_id: 0,
+                admin_state: true,
+                acs_url: "https://acs.example.invalid:9443/cwmp".to_owned(),
+                associated_tag: 1,
+                tcp_udp_pointer: Some(1),
+                ip_host_pointer: Some(2),
+                ip_host_family: IpHostFamily::Ipv6,
+                auth_method: 1,
+                acs_username: "synthetic-user".to_owned(),
+                acs_password: "synthetic-\"pass\"".to_owned(),
+                acs_username_present: true,
+                acs_password_present: true,
+            }],
+        };
+
+        hub.record_provisioning(
+            ProvisioningSnapshot::default(),
+            DataPathGraph::default(),
+            BackendStatus::default(),
+            tr069,
+        );
+
+        let meta = fs::metadata(&snap_path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let file_json = fs::read_to_string(&snap_path).unwrap();
+
+        let mut stream = UnixStream::connect(&sock_path).unwrap();
+        writeln!(stream, "TR069 1").unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut sock_json = String::new();
+        std::io::Read::read_to_string(&mut stream, &mut sock_json).unwrap();
+
+        assert_eq!(file_json.trim(), sock_json.trim());
+        for expected in [
+            "\"protocol_version\":1",
+            "\"line\":\"line0\"",
+            "\"management_vlan\":46",
+            "\"ipv4_hosts\":[",
+            "\"ipv6_hosts\":[",
+            "\"tcp_udp_configs\":[",
+            "\"tr069_servers\":[",
+            "\"ip_host_family\":\"ipv6\"",
+            "\"acs_url\":\"https://acs.example.invalid:9443/cwmp\"",
+            "\"acs_password\":\"synthetic-\\\"pass\\\"\"",
+        ] {
+            assert!(sock_json.contains(expected), "missing {expected} in {sock_json}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_tr069_snapshot_uses_create_new_and_cleans_up_on_error() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("airoha-pond-snap-test-{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let snap_path = dir.join("tr069.json");
+        let next_seq = SNAPSHOT_TEMP_COUNTER.load(Ordering::Relaxed);
+        let decoy = dir.join(format!(".tr069.json.tmp.{pid}.{next_seq}"));
+        fs::write(&decoy, "decoy-untouched").unwrap();
+
+        write_tr069_snapshot(&snap_path, "{\"ok\":true}").unwrap();
+        assert_eq!(fs::read_to_string(&decoy).unwrap(), "decoy-untouched");
+        assert_eq!(fs::read_to_string(&snap_path).unwrap(), "{\"ok\":true}\n");
+        assert_eq!(
+            fs::metadata(&snap_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Failing rename (target is a directory) must unlink the temporary file.
+        let dir_target = dir.join("target-dir");
+        fs::create_dir_all(&dir_target).unwrap();
+        assert!(write_tr069_snapshot(&dir_target, "{\"fail\":true}").is_err());
+        let leftover_temps = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".target-dir.tmp.")
+            })
+            .count();
+        assert_eq!(leftover_temps, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

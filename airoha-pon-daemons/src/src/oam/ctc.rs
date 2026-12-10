@@ -122,7 +122,7 @@ impl CtcSession {
             return Err("CTC information TLV is truncated");
         }
         let length = tlv[1] as usize;
-        if length < 7 || length > tlv.len() || (length - 7) % 4 != 0 {
+        if length < 7 || length > tlv.len() || !(length - 7).is_multiple_of(4) {
             return Err("CTC information TLV has an invalid length");
         }
 
@@ -357,9 +357,11 @@ impl CtcSession {
 
             let leaf = u16::from_be_bytes([data[offset + 1], data[offset + 2]]);
             let value = self.get_value(branch, leaf, object, config, source_mac);
-            if object.is_some() && !object_written {
-                encode_object(&mut response, object.expect("object was checked"));
-                object_written = true;
+            if !object_written {
+                if let Some(obj) = object {
+                    encode_object(&mut response, obj);
+                    object_written = true;
+                }
             }
             match value {
                 Ok(value) => {
@@ -441,9 +443,11 @@ impl CtcSession {
                 result,
                 Some(value),
             ));
-            if object.is_some() && !object_written {
-                encode_object(&mut response, object.expect("object was checked"));
-                object_written = true;
+            if !object_written {
+                if let Some(obj) = object {
+                    encode_object(&mut response, obj);
+                    object_written = true;
+                }
             }
             encode_result_tlv(&mut response, branch, leaf, result);
             offset += consumed;
@@ -659,7 +663,7 @@ fn vlan_ids(configuration: &VlanConfiguration) -> Vec<u16> {
         return Vec::new();
     }
 
-    for tag in data[1..].chunks_exact(4) {
+    for tag in data[1..].as_chunks::<4>().0 {
         let value = u32::from_be_bytes([tag[0], tag[1], tag[2], tag[3]]);
         ids.insert((value & 0x0fff) as u16);
     }

@@ -416,9 +416,11 @@ const IPV6_HOST_CONFIG_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_only_table(9, 24),
     AttributeDefinition::read_only_table(10, 16),
     AttributeDefinition::read_only_table(11, 16),
+    // ITU-T G.988 9.4.7: 12=DUID, 13=On-link prefix, 14=Current on-link prefix table, 15=Relay agent options.
     AttributeDefinition::read_only(12, 25),
-    AttributeDefinition::read_only(13, 25),
-    AttributeDefinition::read_write(14, 2).with_default(UNUSED_U16),
+    AttributeDefinition::read_write_table(13, 17),
+    AttributeDefinition::read_only_table(14, 17),
+    AttributeDefinition::read_write(15, 2).with_default(UNUSED_U16),
 ];
 
 const EXTENDED_VLAN_ATTRIBUTES: &[AttributeDefinition] = &[
@@ -1072,7 +1074,7 @@ pub static MANAGED_ENTITIES: &[ManagedEntityDefinition] = &[
         class_id: CLASS_IPV6_HOST_CONFIG_DATA,
         name: "IPv6 host config data",
         origin: ManagedEntityOrigin::Onu,
-        actions: ACTIONS_ONU_RW | action_bit(ACTION_GET_NEXT),
+        actions: ACTIONS_ONU_RW | action_bit(ACTION_GET_NEXT) | action_bit(ACTION_SET_TABLE),
         attributes: IPV6_HOST_CONFIG_ATTRIBUTES,
     },
     ManagedEntityDefinition {

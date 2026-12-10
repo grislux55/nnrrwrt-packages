@@ -38,12 +38,14 @@ impl Default for IdentityConfig {
 
 impl IdentityConfig {
     pub fn from_section(section: &Section) -> Self {
-        let mut config = Self::default();
-        config.omcc_version = match section.option("omcc_version") {
-            Some("0x86") => 0x86,
-            _ => 0xb0,
+        let mut config = Self {
+            omcc_version: match section.option("omcc_version") {
+                Some("0x86") => 0x86,
+                _ => 0xb0,
+            },
+            disable_enhanced_security: section.option("disable_enhanced_security") == Some("1"),
+            ..Self::default()
         };
-        config.disable_enhanced_security = section.option("disable_enhanced_security") == Some("1");
         if let Some(value) = section
             .option("alloc_id_timeout")
             .filter(|value| !value.is_empty())
@@ -121,12 +123,12 @@ pub fn fixed_width(value: &[u8], width: usize) -> Vec<u8> {
 
 pub fn decode_hex(input: &str) -> Result<Vec<u8>, &'static str> {
     let bytes = input.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("odd digit count");
     }
 
     let mut output = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let high = hex_nibble(pair[0]).ok_or("non-hex digit")?;
         let low = hex_nibble(pair[1]).ok_or("non-hex digit")?;
         output.push((high << 4) | low);

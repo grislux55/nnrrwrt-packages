@@ -85,8 +85,18 @@ impl Writer {
         self.output.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.output.is_empty()
+    }
+
     pub fn into_vec(self) -> Vec<u8> {
         self.output
+    }
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
