@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust Test & Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - airoha-pon-daemons/src
+          - airoha-ponctl/src
+          - airoha-tr069-fake/src
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: Ensure clippy component is installed
+        run: rustup component add clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            ${{ matrix.crate }}/target/
+          key: ${{ runner.os }}-cargo-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.crate)) }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ matrix.crate }}-
+
+      - name: Run cargo test
+        working-directory: ${{ matrix.crate }}
+        run: cargo test
+
+      - name: Run cargo clippy
+        working-directory: ${{ matrix.crate }}
+        run: cargo clippy --all-targets -- -D warnings
+
+  lint-and-tests:
+    name: Lint & Shell Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install lint and test dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq nodejs python3 shellcheck
+          ACTIONLINT_VERSION="1.7.12"
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz
+          printf '%s  /tmp/actionlint.tar.gz\n' "$ACTIONLINT_SHA256" | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          sudo install -m 0755 /tmp/actionlint /usr/local/bin/actionlint
+
+      - name: Lint GitHub Actions workflows
+        run: actionlint .github/workflows/*.yml
+
+      - name: Check shell scripts with sh -n and shellcheck
+        run: |
+          mapfile -t scripts < <(
+            find . -path './.git' -prune -o -path './*/src/target' -prune \
+              -o -type f -exec sh -c 'head -n 1 "$1" 2>/dev/null | grep -q "^#!/bin/sh"' _ {} \; -print | sort
+          )
+          for script in "${scripts[@]}"; do
+            sh -n "$script"
+          done
+          shellcheck -s dash -S warning -e SC1091,SC2034,SC2154 "${scripts[@]}"
+          shellcheck -s dash -S warning -e SC1091 tests/*.sh
+
+      - name: Check JavaScript syntax with node -c
+        run: |
+          mapfile -t js_files < <(
+            find . -path './.git' -prune -o -path './*/src/target' -prune \
+              -o -type f -name '*.js' -print | sort
+          )
+          for file in "${js_files[@]}"; do
+            node -c "$file"
+          done
+
+      - name: Validate JSON files with jq
+        run: |
+          mapfile -t json_files < <(
+            find . -path './.git' -prune -o -path './*/src/target' -prune \
+              -o -type f -name '*.json' -print | sort
+          )
+          for file in "${json_files[@]}"; do
+            jq empty "$file"
+          done
+
+      - name: Run airoha-pon-data and tr069-fake mock test suite
+        run: ./tests/test-airoha-pon-data.sh
+
+      - name: Check git whitespace hygiene
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --check
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            git diff --check "${PR_BASE_SHA}..${PR_HEAD_SHA}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            git diff --check HEAD~1..HEAD
+          fi

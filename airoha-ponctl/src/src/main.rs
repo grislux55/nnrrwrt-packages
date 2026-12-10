@@ -183,16 +183,16 @@ fn show_identity(device: &PonDevice) -> Result<()> {
 fn set_identity(device: &PonDevice, arguments: &[String]) -> Result<()> {
     let mut serial = None;
     let mut registration = None;
-    let mut options = arguments.chunks_exact(2);
+    let (options, remainder) = arguments.as_chunks::<2>();
 
-    for option in &mut options {
+    for option in options {
         match option[0].as_str() {
             "--serial" => serial = Some(normalize_serial(&option[1])?),
             "--registration-id" => registration = Some(normalize_registration_id(&option[1])?),
             name => return Err(format!("unknown argument '{name}'").into()),
         }
     }
-    if let Some(name) = options.remainder().first() {
+    if let Some(name) = remainder.first() {
         return Err(format!("{name} requires a value").into());
     }
 
