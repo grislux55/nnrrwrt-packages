@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,12 +18,58 @@ pub struct AuditLogger {
     inner: Arc<Mutex<AuditInner>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileSig {
+    ino: u64,
+    len: u64,
+    mtime: Option<SystemTime>,
+}
+
+struct AuditFileLock(File);
+
+impl AuditFileLock {
+    fn acquire(log_path: &Path) -> Option<Self> {
+        if let Some(parent) = log_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let lock_path = log_path.with_extension("lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)
+            .ok()?;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        loop {
+            // SAFETY: file owns an open descriptor for the duration of this guard.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+            if rc == 0 {
+                return Some(Self(file));
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return None;
+            }
+        }
+    }
+}
+
+fn read_file_sig(path: &Path) -> Option<FileSig> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileSig {
+        ino: meta.ino(),
+        len: meta.len(),
+        mtime: meta.modified().ok(),
+    })
+}
+
 #[derive(Debug)]
 struct AuditInner {
     path: PathBuf,
     max_entries: usize,
     max_bytes: usize,
     entries: VecDeque<String>,
+    last_sig: Option<FileSig>,
 }
 
 impl AuditLogger {
@@ -39,6 +86,8 @@ impl AuditLogger {
         );
         let max_entries = max_entries.max(1);
         let max_bytes = max_bytes.max(512);
+        let _flock = AuditFileLock::acquire(&path);
+        let last_sig = read_file_sig(&path);
         let entries = load_entries_from_path(&path, max_entries, max_bytes);
         Self {
             inner: Arc::new(Mutex::new(AuditInner {
@@ -46,6 +95,7 @@ impl AuditLogger {
                 max_entries,
                 max_bytes,
                 entries,
+                last_sig,
             })),
         }
     }
@@ -55,7 +105,11 @@ impl AuditLogger {
         let sanitized = single_line(&redact_secrets(message));
         let line = format!("[{ts}] [{level}] [{category}] {sanitized}");
         let mut guard = self.inner.lock().expect("audit mutex poisoned");
-        guard.entries = load_entries_from_path(&guard.path, guard.max_entries, guard.max_bytes);
+        let _flock = AuditFileLock::acquire(&guard.path);
+        let cur_sig = read_file_sig(&guard.path);
+        if cur_sig != guard.last_sig {
+            guard.entries = load_entries_from_path(&guard.path, guard.max_entries, guard.max_bytes);
+        }
         if guard.entries.len() >= guard.max_entries {
             guard.entries.pop_front();
         }
@@ -63,19 +117,29 @@ impl AuditLogger {
         while total_bytes(&guard.entries) > guard.max_bytes && guard.entries.len() > 1 {
             guard.entries.pop_front();
         }
-        let _ = flush_to_tmp(&guard.path, &guard.entries);
+        if flush_to_tmp(&guard.path, &guard.entries).is_ok() {
+            guard.last_sig = read_file_sig(&guard.path);
+        }
     }
 
     pub fn snapshot(&self) -> Vec<String> {
         let mut guard = self.inner.lock().expect("audit mutex poisoned");
-        guard.entries = load_entries_from_path(&guard.path, guard.max_entries, guard.max_bytes);
+        let _flock = AuditFileLock::acquire(&guard.path);
+        let cur_sig = read_file_sig(&guard.path);
+        if cur_sig != guard.last_sig {
+            guard.entries = load_entries_from_path(&guard.path, guard.max_entries, guard.max_bytes);
+            guard.last_sig = cur_sig;
+        }
         guard.entries.iter().cloned().collect()
     }
 
     pub fn clear(&self) {
         let mut guard = self.inner.lock().expect("audit mutex poisoned");
+        let _flock = AuditFileLock::acquire(&guard.path);
         guard.entries.clear();
-        let _ = flush_to_tmp(&guard.path, &guard.entries);
+        if flush_to_tmp(&guard.path, &guard.entries).is_ok() {
+            guard.last_sig = read_file_sig(&guard.path);
+        }
     }
 }
 

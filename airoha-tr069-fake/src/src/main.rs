@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -13,7 +14,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime};
 
 use airoha_tr069_fake::audit::{AuditLogger, DEFAULT_AUDIT_LOG_PATH};
-use airoha_tr069_fake::config::FakeConfig;
+use airoha_tr069_fake::config::{parse_omci_export_file, FakeConfig, OmciExportData};
 use airoha_tr069_fake::crypto_tls::random_u64;
 use airoha_tr069_fake::http::{ConnReqCreds, ConnectionRequestServer};
 use airoha_tr069_fake::model::{StateLock, VirtualModel};
@@ -27,6 +28,7 @@ use serde_json::json;
 
 const DEFAULT_CONFIG_PATH: &str = "/tmp/tr069-fake-runtime.json";
 const DEFAULT_CONTROL_SOCK: &str = "/var/run/airoha-tr069-fake.sock";
+const APPLY_HELPER_PATH: &str = "/usr/libexec/tr069-fake-apply";
 /// Delay between a virtual reboot and its boot Inform.
 const VIRTUAL_REBOOT_SECS: u64 = 15;
 const DAD_HOLD_SECS: u64 = 10;
@@ -153,6 +155,10 @@ fn run_inform_once(config_path: &Path) -> i32 {
             return 1;
         }
     };
+    if !cfg.channel_ready || cfg.tr069_ifname.is_empty() {
+        eprintln!("error: isolated TR-069 channel is not ready (waiting for VLAN/OMCI)");
+        return 1;
+    }
     let audit = open_audit(&cfg);
     let rt = InterfaceRuntime::inspect(&cfg.tr069_ifname).with_dns_servers();
     match run_cwmp_session(&mut cfg, &mut model, &rt, &[], 0, &audit, None) {
@@ -360,6 +366,63 @@ fn owe_event(owed: &mut Vec<&'static str>, event_code: &'static str) {
 
 /// Owes "4 VALUE CHANGE" when the interface offers a ConnectionRequestURL or an address
 /// that the last accepted Inform did not carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OmciSyncDigest {
+    management_vlan: Option<u16>,
+    mac_address: String,
+    acs_url: String,
+    acs_username: String,
+    acs_password: String,
+}
+
+impl OmciSyncDigest {
+    fn from_export(omci: &OmciExportData) -> Self {
+        Self {
+            management_vlan: omci.management_vlan,
+            mac_address: omci.mac_address.clone(),
+            acs_url: omci.acs_url.clone(),
+            acs_username: omci.acs_username.clone(),
+            acs_password: omci.acs_password.clone(),
+        }
+    }
+
+    fn can_establish_channel(&self, cfg: &FakeConfig) -> bool {
+        cfg.vlan_id.is_some()
+            || !cfg.macaddr.is_empty()
+            || cfg.allow_untagged
+            || self.management_vlan.is_some()
+            || !self.mac_address.is_empty()
+    }
+}
+
+fn reload_from_omci_snapshot(audit: &AuditLogger) -> bool {
+    if !Path::new(APPLY_HELPER_PATH).exists() {
+        return false;
+    }
+    match Command::new(APPLY_HELPER_PATH).arg("reload").status() {
+        Ok(status) if status.success() => {
+            audit.record("INFO", "omci", "Applied updated OMCI management snapshot");
+            true
+        }
+        Ok(status) => {
+            audit.record(
+                "WARN",
+                "omci",
+                &format!("{APPLY_HELPER_PATH} reload exited with {status}"),
+            );
+            false
+        }
+        Err(e) => {
+            audit.record(
+                "WARN",
+                "omci",
+                &format!("Failed to execute {APPLY_HELPER_PATH} reload: {e}"),
+            );
+            false
+        }
+    }
+}
+
 fn owe_value_change(
     owed: &mut Vec<&'static str>,
     reported: Option<&RuntimeEndpoints>,
@@ -401,7 +464,11 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
     install_signal_handlers();
 
     let status_snapshot = Arc::new(Mutex::new(String::new()));
-    let mut active_rt = InterfaceRuntime::inspect(&cfg.tr069_ifname);
+    let mut active_rt = if cfg.channel_ready && !cfg.tr069_ifname.is_empty() {
+        InterfaceRuntime::inspect(&cfg.tr069_ifname)
+    } else {
+        InterfaceRuntime::default()
+    };
     update_status_snapshot(&status_snapshot, &cfg, &active_rt, &model);
     let _sock_thread = start_control_socket(
         sock_path,
@@ -410,8 +477,11 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
         Arc::clone(&status_snapshot),
     );
 
-    let mut conn_srv: Option<ConnectionRequestServer> =
-        maybe_start_conn_req(&cfg, &active_rt, &conn_creds, &conn_req_trigger, &audit);
+    let mut conn_srv: Option<ConnectionRequestServer> = if cfg.channel_ready && !cfg.tr069_ifname.is_empty() {
+        maybe_start_conn_req(&cfg, &active_rt, &conn_creds, &conn_req_trigger, &audit)
+    } else {
+        None
+    };
 
     // Events the next Inform carries beside the ones queued in the model.
     let mut owed_events: Vec<&'static str> = vec!["1 BOOT"];
@@ -425,6 +495,18 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
     let mut last_inform = Instant::now();
     let mut last_poll_check = Instant::now();
     let mut last_cfg_mtime = file_mtime(config_path);
+    let mut last_omci_mtime = if base_cfg.omci_sync && base_cfg.channel_ready {
+        file_mtime(Path::new(&base_cfg.omci_snapshot_path))
+    } else {
+        None
+    };
+    let mut last_applied_omci = if base_cfg.omci_sync && base_cfg.channel_ready {
+        parse_omci_export_file(Path::new(&base_cfg.omci_snapshot_path))
+            .ok()
+            .map(|omci| OmciSyncDigest::from_export(&omci))
+    } else {
+        None
+    };
     let model_json_path = Path::new(&cfg.state_dir).join("model.json");
     let pending_json_path = Path::new(&cfg.state_dir).join("pending_events.json");
     let mut last_model_mtime = file_mtime(&model_json_path);
@@ -435,6 +517,32 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
             last_poll_check = Instant::now();
             let mut state_changed = false;
 
+            if base_cfg.omci_sync {
+                let omci_path = Path::new(&base_cfg.omci_snapshot_path);
+                let cur_omci_mtime = file_mtime(omci_path);
+                if cur_omci_mtime.is_none() {
+                    // Keep the existing interface up across temporary PON flaps; only watch
+                    // for a fresh snapshot to arrive later.
+                    last_omci_mtime = None;
+                } else if cur_omci_mtime != last_omci_mtime {
+                    last_omci_mtime = cur_omci_mtime;
+                    if let Ok(omci) = parse_omci_export_file(omci_path) {
+                        let digest = OmciSyncDigest::from_export(&omci);
+                        let changed = last_applied_omci.as_ref() != Some(&digest);
+                        if changed && digest.can_establish_channel(&base_cfg) {
+                            if reload_from_omci_snapshot(&audit) {
+                                last_applied_omci = Some(digest);
+                                if let Ok(_lock) =
+                                    StateLock::acquire(Path::new(&base_cfg.state_dir), STATE_LOCK_WAIT)
+                                {
+                                    let _ = apply_overlay_from_config(config_path);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let cur_cfg_mtime = file_mtime(config_path);
             if cur_cfg_mtime != last_cfg_mtime {
                 last_cfg_mtime = cur_cfg_mtime;
@@ -443,7 +551,8 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
                     let conn_changed = fresh_cfg.conn_req_enable != cfg.conn_req_enable
                         || fresh_cfg.conn_req_port != cfg.conn_req_port
                         || fresh_cfg.conn_req_path != cfg.conn_req_path
-                        || fresh_cfg.tr069_ifname != cfg.tr069_ifname;
+                        || fresh_cfg.tr069_ifname != cfg.tr069_ifname
+                        || fresh_cfg.channel_ready != cfg.channel_ready;
                     base_cfg = fresh_base;
                     cfg = fresh_cfg;
                     model = fresh_model;
@@ -457,8 +566,16 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
                         if let Some(old) = conn_srv.take() {
                             old.stop();
                         }
-                        active_rt = InterfaceRuntime::inspect(&cfg.tr069_ifname);
-                        conn_srv = maybe_start_conn_req(&cfg, &active_rt, &conn_creds, &conn_req_trigger, &audit);
+                        active_rt = if cfg.channel_ready && !cfg.tr069_ifname.is_empty() {
+                            InterfaceRuntime::inspect(&cfg.tr069_ifname)
+                        } else {
+                            InterfaceRuntime::default()
+                        };
+                        conn_srv = if cfg.channel_ready && !cfg.tr069_ifname.is_empty() {
+                            maybe_start_conn_req(&cfg, &active_rt, &conn_creds, &conn_req_trigger, &audit)
+                        } else {
+                            None
+                        };
                     }
                     retry.hasten();
                     state_changed = true;
@@ -477,25 +594,27 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
                 last_pending_mtime = cur_pending_mtime;
             }
 
-            let fresh_rt = InterfaceRuntime::inspect(&cfg.tr069_ifname);
-            if fresh_rt != active_rt {
-                let gained_addr = (!fresh_rt.ipv4_addrs.is_empty() && active_rt.ipv4_addrs.is_empty())
-                    || (!fresh_rt.ipv6_addrs.is_empty() && active_rt.ipv6_addrs.is_empty());
-                active_rt = fresh_rt;
-                if let Some(old) = conn_srv.take() {
-                    old.stop();
+            if cfg.channel_ready && !cfg.tr069_ifname.is_empty() {
+                let fresh_rt = InterfaceRuntime::inspect(&cfg.tr069_ifname);
+                if fresh_rt != active_rt {
+                    let gained_addr = (!fresh_rt.ipv4_addrs.is_empty() && active_rt.ipv4_addrs.is_empty())
+                        || (!fresh_rt.ipv6_addrs.is_empty() && active_rt.ipv6_addrs.is_empty());
+                    active_rt = fresh_rt;
+                    if let Some(old) = conn_srv.take() {
+                        old.stop();
+                    }
+                    conn_srv = maybe_start_conn_req(&cfg, &active_rt, &conn_creds, &conn_req_trigger, &audit);
+                    if gained_addr {
+                        retry.hasten();
+                    }
+                    state_changed = true;
                 }
-                conn_srv = maybe_start_conn_req(&cfg, &active_rt, &conn_creds, &conn_req_trigger, &audit);
-                if gained_addr {
-                    retry.hasten();
-                }
-                state_changed = true;
+                owe_value_change(
+                    &mut owed_events,
+                    reported_endpoints.as_ref(),
+                    &RuntimeEndpoints::of(&cfg, &active_rt),
+                );
             }
-            owe_value_change(
-                &mut owed_events,
-                reported_endpoints.as_ref(),
-                &RuntimeEndpoints::of(&cfg, &active_rt),
-            );
 
             if state_changed {
                 update_status_snapshot(&status_snapshot, &cfg, &active_rt, &model);
@@ -504,6 +623,17 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
 
         let manual = manual_trigger.swap(false, Ordering::SeqCst);
         let conn_req = conn_req_trigger.swap(false, Ordering::SeqCst);
+        if !cfg.channel_ready || cfg.tr069_ifname.is_empty() {
+            if manual {
+                audit.record(
+                    "WARN",
+                    "cwmp",
+                    "Isolated TR-069 channel is not ready (waiting for management VLAN/OMCI); Inform skipped",
+                );
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        }
         if conn_req {
             owe_event(&mut owed_events, "6 CONNECTION REQUEST");
         }
@@ -693,6 +823,7 @@ fn update_status_snapshot(
     let ipv6_addrs: Vec<String> = rt.ipv6_addrs.iter().map(ToString::to_string).collect();
     let s = json!({
         "acs_url": cfg.acs_url,
+        "channel_ready": cfg.channel_ready,
         "ifname": rt.ifname,
         "ipv4_addrs": ipv4_addrs,
         "ipv6_addrs": ipv6_addrs,

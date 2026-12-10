@@ -120,6 +120,7 @@ load_config() {
 	config_get PON_LINE main pon_line "line0"
 	config_get UPLINK main uplink "pon0"
 	config_get VLAN_ID main vlan_id ""
+	config_get_bool ALLOW_UNTAGGED main allow_untagged 0
 	config_get MACADDR main macaddr ""
 	config_get OPTION60 main option60 ""
 	config_get IPV4_MODE main ipv4_mode "dhcp"
@@ -178,10 +179,18 @@ load_config() {
 	EFF_ACS_PASS="$ACS_PASS"
 	[ -n "$EFF_ACS_PASS" ] || EFF_ACS_PASS="$OMCI_ACS_PASS"
 
+	CHANNEL_READY=0
 	if [ "$ENABLED" -eq 1 ]; then
 		validate_ifname "$UPLINK" || refuse "Invalid uplink device: $UPLINK"
 		if [ -n "$EFF_VLAN" ]; then
 			validate_vlan "$EFF_VLAN" || refuse "Invalid management VLAN: $EFF_VLAN"
+		fi
+		if [ -n "$EFF_VLAN" ] || [ -n "$EFF_MAC" ] || [ "$ALLOW_UNTAGGED" -eq 1 ]; then
+			CHANNEL_READY=1
+		elif [ "$OMCI_SYNC" -eq 1 ]; then
+			logger -t tr069-fake "Waiting for OMCI management VLAN before configuring tr069 interface on $UPLINK"
+		else
+			logger -t tr069-fake "Refusing to attach tr069 to bare $UPLINK without vlan_id, macaddr, or allow_untagged=1"
 		fi
 	fi
 }
@@ -233,7 +242,7 @@ apply_network() {
 	before="$(show_managed network $NET_SECTIONS)"
 	remove_managed network $NET_SECTIONS
 
-	if [ "$ENABLED" -eq 1 ]; then
+	if [ "$ENABLED" -eq 1 ] && [ "$CHANNEL_READY" -eq 1 ]; then
 		target_dev="$UPLINK"
 
 		if [ -n "$EFF_VLAN" ]; then
@@ -321,7 +330,7 @@ apply_firewall() {
 	before="$(show_managed firewall $FW_SECTIONS)"
 	remove_managed firewall $FW_SECTIONS
 
-	if [ "$ENABLED" -eq 1 ]; then
+	if [ "$ENABLED" -eq 1 ] && [ "$CHANNEL_READY" -eq 1 ]; then
 		uci set firewall.tr069_zone='zone'
 		uci set firewall.tr069_zone.name='tr069'
 		uci add_list firewall.tr069_zone.network='tr069'
@@ -398,10 +407,12 @@ write_runtime_json() {
 	json_init
 	json_add_boolean enabled "$ENABLED"
 	json_add_boolean omci_sync "$OMCI_SYNC"
+	json_add_boolean allow_untagged "$ALLOW_UNTAGGED"
+	json_add_boolean channel_ready "$CHANNEL_READY"
 	json_add_string pon_line "$PON_LINE"
 	json_add_string uplink "$UPLINK"
 	[ -n "$EFF_VLAN" ] && json_add_int vlan_id "$EFF_VLAN"
-	json_add_string tr069_ifname "${TR069_IFNAME:-tr069-if}"
+	json_add_string tr069_ifname "$TR069_IFNAME"
 	json_add_string macaddr "$EFF_MAC"
 	json_add_string option60 "$OPTION60"
 	json_add_string ipv4_mode "$IPV4_MODE"

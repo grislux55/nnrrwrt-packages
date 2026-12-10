@@ -40,6 +40,8 @@ pub struct OmciExportData {
 pub struct FakeConfig {
     pub enabled: bool,
     pub omci_sync: bool,
+    pub allow_untagged: bool,
+    pub channel_ready: bool,
     pub pon_line: String,
     pub uplink: String,
     pub vlan_id: Option<u16>,
@@ -77,6 +79,8 @@ impl Default for FakeConfig {
         Self {
             enabled: false,
             omci_sync: false,
+            allow_untagged: false,
+            channel_ready: true,
             pon_line: "line0".to_owned(),
             uplink: "pon0".to_owned(),
             vlan_id: None,
@@ -122,6 +126,12 @@ impl FakeConfig {
         }
         if let Some(b) = val.get("omci_sync").and_then(|v| v.as_bool()) {
             cfg.omci_sync = b;
+        }
+        if let Some(b) = val.get("allow_untagged").and_then(|v| v.as_bool()) {
+            cfg.allow_untagged = b;
+        }
+        if let Some(b) = val.get("channel_ready").and_then(|v| v.as_bool()) {
+            cfg.channel_ready = b;
         }
         if let Some(s) = val.get("pon_line").and_then(|v| v.as_str()) {
             if !s.is_empty() {

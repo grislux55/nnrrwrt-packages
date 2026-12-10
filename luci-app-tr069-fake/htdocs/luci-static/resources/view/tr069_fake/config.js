@@ -74,8 +74,15 @@ return view.extend({
 			);
 		}
 
+		var daemonText = _('Stopped');
+		if (daemon.running) {
+			daemonText = daemon.channel_ready === false
+				? _('Waiting for OMCI VLAN')
+				: _('Running');
+		}
+
 		var rows = [
-			[ _('Daemon Status'), daemon.running ? _('Running') : _('Stopped') ],
+			[ _('Daemon Status'), daemonText ],
 			[ _('Isolated IPv4 (tr069)'), v4Status ],
 			[ _('Isolated IPv6 (tr069_6)'), v6Status ],
 			[ _('Virtual SoftwareVersion'), daemon.software_version || '-' ],
@@ -219,6 +226,10 @@ return view.extend({
 			_('Optional 802.1Q VLAN ID (1-4094). Leave empty to use OMCI management VLAN when sync is enabled.'));
 		o.datatype = 'range(1,4094)';
 		o.optional = true;
+
+		o = s.taboption('channel', form.Flag, 'allow_untagged', _('Allow Bare Uplink (Untagged)'),
+			_('Attach TR-069 directly to the uplink device when neither VLAN ID nor cloned MAC is available. Keep disabled unless the operator management channel is untagged on the uplink.'));
+		o.rmempty = false;
 
 		o = s.taboption('channel', form.Value, 'macaddr', _('Cloned MAC Address'));
 		o.datatype = 'macaddr';

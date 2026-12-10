@@ -35,6 +35,9 @@ msgstr "运行中"
 msgid "Stopped"
 msgstr "已停止"
 
+msgid "Waiting for OMCI VLAN"
+msgstr "等待 OMCI 下发管理 VLAN"
+
 msgid "Isolated IPv4 (tr069)"
 msgstr "隔离通道 IPv4 (tr069)"
 
@@ -142,6 +145,12 @@ msgstr "管理 VLAN ID"
 
 msgid "Optional 802.1Q VLAN ID (1-4094). Leave empty to use OMCI management VLAN when sync is enabled."
 msgstr "可选 802.1Q VLAN ID（1-4094）；留空且开启 OMCI 同步时自动采用 OMCI 导出管理 VLAN。"
+
+msgid "Allow Bare Uplink (Untagged)"
+msgstr "允许直接挂载裸上行口（无 VLAN）"
+
+msgid "Attach TR-069 directly to the uplink device when neither VLAN ID nor cloned MAC is available. Keep disabled unless the operator management channel is untagged on the uplink."
+msgstr "未指定 VLAN ID 且无克隆 MAC 时允许直接挂载到上行物理口；除非运营商管理通道为无标签模式，否则保持关闭。"
 
 msgid "Cloned MAC Address"
 msgstr "独立克隆 MAC 地址"

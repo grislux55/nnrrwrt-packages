@@ -816,9 +816,47 @@ pub fn verify_digest_authorization(
     )
 }
 
+fn digest_uri_matches(auth_uri: &str, req_path: &str) -> bool {
+    if auth_uri == req_path {
+        return true;
+    }
+    if let Ok(parsed) = Url::parse(auth_uri) {
+        let mut target = parsed.path().to_owned();
+        if let Some(q) = parsed.query() {
+            target.push('?');
+            target.push_str(q);
+        }
+        return target == req_path;
+    }
+    false
+}
+
 pub fn verify_digest_authorization_with_body(
     auth_header: &str,
     method: &str,
+    body: Option<&[u8]>,
+    expected_user: &str,
+    expected_pass: &str,
+    expected_realm: &str,
+    nonce_tracker: Option<&Mutex<NonceTracker>>,
+) -> bool {
+    verify_digest_authorization_for_uri(
+        auth_header,
+        method,
+        None,
+        body,
+        expected_user,
+        expected_pass,
+        expected_realm,
+        nonce_tracker,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_digest_authorization_for_uri(
+    auth_header: &str,
+    method: &str,
+    expected_uri: Option<&str>,
     body: Option<&[u8]>,
     expected_user: &str,
     expected_pass: &str,
@@ -836,6 +874,11 @@ pub fn verify_digest_authorization_with_body(
     };
     if parsed.realm != expected_realm {
         return false;
+    }
+    if let Some(req_uri) = expected_uri {
+        if !digest_uri_matches(parsed.uri.as_str(), req_uri) {
+            return false;
+        }
     }
     let user_ok = if parsed.userhash {
         let expected_hash = parsed
@@ -1117,9 +1160,10 @@ fn handle_conn_req(
     let authorized = if cfg.username.is_empty() {
         true
     } else if let Some(auth) = auth_hdr.as_deref() {
-        verify_digest_authorization_with_body(
+        verify_digest_authorization_for_uri(
             auth,
             &method,
+            Some(&req_path),
             Some(&body),
             &cfg.username,
             &cfg.password,
@@ -1257,5 +1301,46 @@ mod tests {
         );
         assert!(!entries.contains("token"), "{entries}");
         let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(log.with_extension("lock"));
+    }
+
+    #[test]
+    fn conn_req_digest_rejects_mismatched_uri() {
+        let chal = parse_digest_challenge(
+            "Digest realm="TR069 Client", nonce="abc123", algorithm="MD5"",
+        )
+        .unwrap();
+        let hdr = build_digest_authorization("acs", "pw", "GET", "/other", &chal, 1, "");
+        assert!(!verify_digest_authorization_for_uri(
+            &hdr,
+            "GET",
+            Some("/tr069"),
+            Some(&[]),
+            "acs",
+            "pw",
+            "TR069 Client",
+            None,
+        ));
+        let ok_hdr = build_digest_authorization("acs", "pw", "GET", "/tr069?x=1", &chal, 1, "");
+        assert!(verify_digest_authorization_for_uri(
+            &ok_hdr,
+            "GET",
+            Some("/tr069?x=1"),
+            Some(&[]),
+            "acs",
+            "pw",
+            "TR069 Client",
+            None,
+        ));
+        assert!(!verify_digest_authorization_for_uri(
+            &ok_hdr,
+            "GET",
+            Some("/tr069"),
+            Some(&[]),
+            "acs",
+            "pw",
+            "TR069 Client",
+            None,
+        ));
     }
 }
