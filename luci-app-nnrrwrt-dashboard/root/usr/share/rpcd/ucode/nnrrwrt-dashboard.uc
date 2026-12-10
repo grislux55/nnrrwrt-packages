@@ -730,8 +730,11 @@ const methods = {
 			let variant = readTrim('/proc/device-tree/variant') || 'standard';
 			let therm = readThermalZones();
 
+			let pon_cfg = readPonConfig(uci_ctx);
+			let pon_dev = (pon_cfg && pon_cfg.device) || 'pon0';
+
 			let port_specs = [
-				{ id: 'pon0', label: 'PON', role: 'optical', max_mbps: 10000 },
+				{ id: pon_dev, label: 'PON', role: 'optical', max_mbps: 10000 },
 				{ id: 'lan1', label: 'LAN 1', role: '2.5g', max_mbps: 2500 },
 				{ id: 'lan2', label: 'LAN 2', role: '1g', max_mbps: 1000 },
 				{ id: 'lan3', label: 'LAN 3', role: '1g', max_mbps: 1000 },

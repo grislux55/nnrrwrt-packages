@@ -231,21 +231,33 @@ function computeScopeCeiling(maxBps) {
 function readUrlPort() {
 	try {
 		var params = new URLSearchParams(window.location.search);
-		return params.get('port') || 'pon0';
+		return params.get('port') || null;
 	} catch (e) {
-		return 'pon0';
+		return null;
 	}
 }
 
-function syncUrlPort(portId) {
+function syncUrlPort(portId, defaultPortId) {
 	try {
 		var url = new URL(window.location.href);
-		if (portId && portId !== 'pon0')
+		if (portId && portId !== (defaultPortId || null))
 			url.searchParams.set('port', portId);
 		else
 			url.searchParams.delete('port');
 		window.history.replaceState(null, '', url.pathname + url.search + url.hash);
 	} catch (e) {}
+}
+
+function getOpticalPortId(st, ports) {
+	var list = Array.isArray(ports) ? ports : [];
+	var opt = list.find(function(p) { return p && p.role === 'optical'; });
+	if (opt && opt.id)
+		return opt.id;
+	if (st && st.staticData && st.staticData.pon_config && st.staticData.pon_config.device)
+		return st.staticData.pon_config.device;
+	if (st && st.pon && st.pon.device)
+		return st.pon.device;
+	return 'pon0';
 }
 
 function resolvePortTraffic(port, rate) {
@@ -621,7 +633,7 @@ return view.extend({
 			prevCpu: null,
 			portRates: {},
 			cpuUsage: { total: null, cores: [] },
-			scopeDev: 'pon0',
+			scopeDev: null,
 			scopeMode: _('WAN optical uplink'),
 			history: [],
 			slowSeq: 0,
@@ -707,15 +719,16 @@ return view.extend({
 		}
 
 		var sessions = pickSessionInterfaces(netDump || {});
-		var ponPort = ports.find(function(p) { return p.id === 'pon0'; });
-		var meterPortId = 'pon0';
+		var ponPort = ports.find(function(p) { return p.role === 'optical'; }) || null;
+		var opticalId = getOpticalPortId(st, ports);
+		var meterPortId = opticalId;
 		var meterMode = _('WAN optical uplink');
 
 		if (ponPort && ponPort.present && ponPort.up) {
-			meterPortId = 'pon0';
+			meterPortId = ponPort.id;
 			meterMode = (sessions.wan4 && sessions.wan4.up) ? _('WAN routed uplink') : _('Optical bridge / L2 trunk');
 		} else {
-			var activeLan = ports.find(function(p) { return p.id !== 'pon0' && p.up; });
+			var activeLan = ports.find(function(p) { return p.role !== 'optical' && p.up; });
 			if (activeLan) {
 				meterPortId = activeLan.id;
 				meterMode = _('LAN / relay port');
@@ -730,7 +743,7 @@ return view.extend({
 
 		if (dtMs > 150) {
 			var meterPort = ports.find(function(p) { return p.id === meterPortId; }) ||
-				{ id: meterPortId, role: meterPortId === 'pon0' ? 'optical' : 'lan' };
+				{ id: meterPortId, role: meterPortId === opticalId ? 'optical' : 'lan' };
 			var mr = st.portRates[meterPortId] || { rx_bps: 0, tx_bps: 0 };
 			var mtf = resolvePortTraffic(meterPort, mr);
 			st.history.push({ down: mtf.down_bps, up: mtf.up_bps });
@@ -1283,7 +1296,7 @@ return view.extend({
 					'aria-pressed': 'false',
 					'click': function() {
 						st.selectedPort = slot.id;
-						syncUrlPort(slot.id);
+						syncUrlPort(slot.id, getOpticalPortId(st, Array.isArray((st.fast || {}).ports) ? st.fast.ports : []));
 						self.updateDom();
 					}
 				}, [
@@ -1420,10 +1433,11 @@ return view.extend({
 		var fast = st.fast || {};
 		var sessions = st.sessions || {};
 		var ports = Array.isArray(fast.ports) ? fast.ports : [];
-		var dev = st.scopeDev || 'pon0';
-		var isOpticalScope = dev === 'pon0';
+		var opticalId = getOpticalPortId(st, ports);
+		var dev = st.scopeDev || opticalId;
 		var portObj = ports.find(function(p) { return p.id === dev; }) ||
-			{ id: dev, role: isOpticalScope ? 'optical' : 'lan' };
+			{ id: dev, role: dev === opticalId ? 'optical' : 'lan' };
+		var isOpticalScope = portObj.role === 'optical';
 		var curRate = st.portRates[dev] || { rx_bps: 0, tx_bps: 0 };
 		var tf = resolvePortTraffic(portObj, curRate);
 

@@ -30,8 +30,8 @@ return view.extend({
 
 		o = s.option(form.Value, 'bind_rate_l3', _('L3 routing threshold (pps)'),
 			_('Packet rate that moves a routed or NAT flow from software processing to PPE.'));
-		o.default = '10';
-		o.placeholder = '10';
+		o.default = '4';
+		o.placeholder = '4';
 		o.datatype = 'range(1,65535)';
 		o.rmempty = false;
 		o.depends('enabled', '1');
