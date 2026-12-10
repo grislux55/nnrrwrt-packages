@@ -3,9 +3,15 @@
 		"description": "Grant read-only access to NNRRWrt optical gateway dashboard telemetry",
 		"read": {
 			"ubus": {
-				"luci.nnrrwrt_dashboard": [ "get_telemetry" ],
+				"luci.nnrrwrt_dashboard": [ "get_static", "get_fast" ],
 				"system": [ "board", "info" ],
-				"network.interface": [ "dump" ]
+				"network.interface": [ "dump" ],
+				"service": [ "list" ],
+				"file": [ "exec" ]
+			},
+			"file": {
+				"/usr/sbin/ponctl --device * status --json": [ "exec" ],
+				"/usr/bin/pondctl status --line *": [ "exec" ]
 			}
 		}
 	}

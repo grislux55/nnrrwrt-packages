@@ -39,6 +39,10 @@
 	--nd-jack-border: var(--border-strong, #cbd5e1);
 	--nd-jack-sc-bg: linear-gradient(180deg, rgba(22, 163, 74, 0.1) 0%, rgba(22, 163, 74, 0.04) 100%);
 	--nd-jack-sc-border: rgba(21, 128, 61, 0.45);
+	--nd-jack-sfp-bg: linear-gradient(180deg, rgba(15, 118, 110, 0.1) 0%, rgba(15, 118, 110, 0.03) 100%);
+	--nd-jack-sfp-border: rgba(15, 118, 110, 0.45);
+	--nd-jack-sfp-off: #94a3b8;
+	--nd-jack-sfp-up: #0f766e;
 	--nd-jack-usb-border: rgba(37, 99, 235, 0.45);
 	--nd-jack-pin-off: #94a3b8;
 	--nd-jack-pin-up: #ca8a04;
@@ -90,6 +94,10 @@
 	--nd-jack-border: #334155;
 	--nd-jack-sc-bg: linear-gradient(180deg, #0a1f16 0%, #091510 100%);
 	--nd-jack-sc-border: #15803d;
+	--nd-jack-sfp-bg: linear-gradient(180deg, #0b2226 0%, #09171a 100%);
+	--nd-jack-sfp-border: #0f766e;
+	--nd-jack-sfp-off: #475569;
+	--nd-jack-sfp-up: #2dd4bf;
 	--nd-jack-usb-border: #2563eb;
 	--nd-jack-pin-off: #64748b;
 	--nd-jack-pin-up: #eab308;
@@ -132,6 +140,10 @@
 		--nd-jack-border: #334155;
 		--nd-jack-sc-bg: linear-gradient(180deg, #0a1f16 0%, #091510 100%);
 		--nd-jack-sc-border: #15803d;
+		--nd-jack-sfp-bg: linear-gradient(180deg, #0b2226 0%, #09171a 100%);
+		--nd-jack-sfp-border: #0f766e;
+		--nd-jack-sfp-off: #475569;
+		--nd-jack-sfp-up: #2dd4bf;
 		--nd-jack-usb-border: #2563eb;
 		--nd-jack-pin-off: #64748b;
 		--nd-jack-pin-up: #eab308;
@@ -445,8 +457,55 @@
 	background: var(--nd-jack-sc-bg);
 }
 
+.nnrrwrt-jack.is-sfp {
+	border-color: var(--nd-jack-sfp-border);
+	background: var(--nd-jack-sfp-bg);
+}
+
 .nnrrwrt-jack.is-usb {
 	border-color: var(--nd-jack-usb-border);
+}
+
+.nnrrwrt-jack-sfp-cage {
+	position: relative;
+	width: 30px;
+	height: 16px;
+	border-radius: 2px;
+	border: 1.5px solid var(--nd-jack-sfp-off);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+}
+
+.nnrrwrt-jack-sfp-slot {
+	width: 7px;
+	height: 7px;
+	border-radius: 1px;
+	border: 1px solid var(--nd-jack-sfp-off);
+}
+
+.nnrrwrt-jack-sfp-bail {
+	position: absolute;
+	left: 4px;
+	right: 4px;
+	bottom: -4px;
+	height: 3px;
+	border-radius: 0 0 2px 2px;
+	background: var(--nd-jack-sfp-off);
+}
+
+.nnrrwrt-port-btn.is-up .nnrrwrt-jack-sfp-cage {
+	border-color: var(--nd-jack-sfp-up);
+}
+
+.nnrrwrt-port-btn.is-up .nnrrwrt-jack-sfp-slot {
+	border-color: var(--nd-jack-sfp-up);
+	background: color-mix(in srgb, var(--nd-jack-sfp-up) 35%, transparent);
+}
+
+.nnrrwrt-port-btn.is-up .nnrrwrt-jack-sfp-bail {
+	background: var(--nd-jack-sfp-up);
 }
 
 .nnrrwrt-jack-pins {
@@ -1127,6 +1186,10 @@
 .nnrrwrt-live-status {
 	font-size: 0.78rem;
 	color: var(--nd-warn);
+}
+
+.nnrrwrt-dash [hidden] {
+	display: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -253,8 +253,26 @@ msgstr "流表统计未启用"
 msgid "Load"
 msgstr "负载"
 
-msgid "UBI bosa/ri/fip verified"
-msgstr "UBI 关键分区完好"
+msgid "UBI volumes verified"
+msgstr "UBI 关键卷完好"
+
+msgid "Bad PEBs: %d"
+msgstr "坏块数：%d"
+
+msgid "Max EC: %d"
+msgstr "最大擦写：%d"
+
+msgid "Free PEBs: %d/%d"
+msgstr "可用擦除块：%d/%d"
+
+msgid "corrupted"
+msgstr "已损坏"
+
+msgid "empty"
+msgstr "空卷"
+
+msgid "unknown"
+msgstr "未知"
 
 msgid "Check UBI: "
 msgstr "请检查 UBI 卷："

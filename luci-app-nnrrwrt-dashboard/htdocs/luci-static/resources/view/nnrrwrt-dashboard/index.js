@@ -2,6 +2,7 @@
 
 'use strict';
 'require dom';
+'require fs';
 'require poll';
 'require rpc';
 'require view';
@@ -9,6 +10,10 @@
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var NBSP = '\u00a0';
 var HISTORY_LIMIT = 60;
+var SCOPE_W = 600;
+var SCOPE_H = 132;
+var SCOPE_PAD_TOP = 10;
+var SCOPE_PAD_BOTTOM = 6;
 
 var callSystemBoard = rpc.declare({
 	object: 'system',
@@ -25,10 +30,51 @@ var callNetDump = rpc.declare({
 	method: 'dump'
 });
 
-var callTelemetry = rpc.declare({
-	object: 'luci.nnrrwrt_dashboard',
-	method: 'get_telemetry'
+var callServiceList = rpc.declare({
+	object: 'service',
+	method: 'list'
 });
+
+var callStatic = rpc.declare({
+	object: 'luci.nnrrwrt_dashboard',
+	method: 'get_static'
+});
+
+var callFast = rpc.declare({
+	object: 'luci.nnrrwrt_dashboard',
+	method: 'get_fast'
+});
+
+function setText(el, value) {
+	if (!el)
+		return;
+	var next = value == null ? '' : String(value);
+	if (el.textContent !== next)
+		el.textContent = next;
+}
+
+function setClass(el, cls) {
+	if (el && el.className !== cls)
+		el.className = cls;
+}
+
+function setAttr(el, name, value) {
+	if (!el)
+		return;
+	if (value === null || value === undefined) {
+		if (el.hasAttribute(name))
+			el.removeAttribute(name);
+		return;
+	}
+	var next = String(value);
+	if (el.getAttribute(name) !== next)
+		el.setAttribute(name, next);
+}
+
+function setHidden(el, hidden) {
+	if (el && el.hidden !== !!hidden)
+		el.hidden = !!hidden;
+}
 
 function svgEl(tag, attrs, children) {
 	var node = document.createElementNS(SVG_NS, tag);
@@ -202,13 +248,6 @@ function syncUrlPort(portId) {
 	} catch (e) {}
 }
 
-function codeSpan(value, cls) {
-	return E('span', {
-		'class': cls || '',
-		'translate': 'no'
-	}, value);
-}
-
 function resolvePortTraffic(port, rate) {
 	var p = port || {};
 	var r = rate || { rx_bps: 0, tx_bps: 0 };
@@ -230,6 +269,70 @@ function resolvePortTraffic(port, rate) {
 		down_tag: 'TX',
 		up_tag: 'RX'
 	};
+}
+
+function evalPonLedState(led, pon) {
+	var lit = !!led.lit;
+	var blinking = !!led.blinking;
+	var ponDev = (pon && pon.available && pon.device) ? pon.device : null;
+	var ponRunning = ponDev && pon.lifecycle !== 'stopped';
+
+	if (ponRunning && led.trigger === (ponDev + '-los')) {
+		lit = !pon.optical_signal;
+		blinking = !pon.optical_signal;
+	} else if (ponRunning && led.trigger === (ponDev + '-registration')) {
+		if (pon.optical_signal) {
+			lit = true;
+			blinking = pon.is_epon ? (pon.mpcp_state !== 'registered') : (pon.onu_state !== 'O5');
+		} else {
+			lit = false;
+			blinking = false;
+		}
+	} else if (ponRunning && led.trigger === (ponDev + '-online')) {
+		lit = !!(pon.optical_signal && pon.service_ready);
+		blinking = false;
+	}
+
+	return { lit: lit, blinking: blinking };
+}
+
+function serviceRunning(svcList, name) {
+	var svc = svcList && name ? svcList[name] : null;
+	if (!svc || typeof svc.instances !== 'object' || !svc.instances)
+		return false;
+	var keys = Object.keys(svc.instances);
+	for (var i = 0; i < keys.length; i++) {
+		var inst = svc.instances[keys[i]];
+		if (inst && inst.running === true)
+			return true;
+	}
+	return false;
+}
+
+function resolveServices(svcConfigs, svcList) {
+	var list = Array.isArray(svcConfigs) ? svcConfigs : [];
+	return list.map(function(svc) {
+		var state = svc.static_state || 'standby';
+		if (svc.ubus_name) {
+			var run = serviceRunning(svcList, svc.ubus_name);
+			if (run)
+				state = 'running';
+			else if (svc.standby_if_stopped)
+				state = 'standby';
+			else if (svc.id === 'pond')
+				state = 'stopped';
+			else
+				state = svc.configured ? 'stopped' : 'standby';
+		}
+		return {
+			id: svc.id,
+			name: svc.name,
+			state: state,
+			rules: svc.rules,
+			shares: svc.shares,
+			path: svc.path
+		};
+	});
 }
 
 function pickSessionInterfaces(netDump) {
@@ -278,6 +381,15 @@ function renderSocketGraphic(role) {
 			E('span', { 'class': 'nnrrwrt-jack-ferrule' })
 		]);
 	}
+	if (role === 'sfp') {
+		return E('div', { 'class': 'nnrrwrt-jack is-sfp', 'aria-hidden': 'true' }, [
+			E('span', { 'class': 'nnrrwrt-jack-sfp-cage' }, [
+				E('span', { 'class': 'nnrrwrt-jack-sfp-slot' }),
+				E('span', { 'class': 'nnrrwrt-jack-sfp-slot' }),
+				E('span', { 'class': 'nnrrwrt-jack-sfp-bail' })
+			])
+		]);
+	}
 	if (role === 'usb') {
 		return E('div', { 'class': 'nnrrwrt-jack is-usb', 'aria-hidden': 'true' }, [
 			E('span', { 'class': 'nnrrwrt-jack-usb-bar' })
@@ -291,6 +403,118 @@ function renderSocketGraphic(role) {
 	]);
 }
 
+function parseJsonExec(res) {
+	if (!res || res.code !== 0 || !res.stdout)
+		return null;
+	try {
+		return JSON.parse(res.stdout);
+	} catch (e) {
+		return null;
+	}
+}
+
+function shapePonTelemetry(ponCfg, snap, proto) {
+	if (!snap || snap.schema_version !== 1 || !snap.line) {
+		return {
+			available: false,
+			device: ponCfg && ponCfg.device || null,
+			mode_configured: ponCfg && ponCfg.mode_configured || ''
+		};
+	}
+
+	var line = snap.line || {};
+	var fe = snap.frontend || {};
+	var reg = snap.registration || {};
+	var dp = snap.datapath || {};
+	var cnt = snap.counters || {};
+	var activeMode = (line.active_mode && line.active_mode !== 'none') ? line.active_mode : '';
+	var cfgMode = line.configured_mode || (ponCfg && ponCfg.mode_configured) || '';
+	var shownMode = activeMode || cfgMode;
+	var isEpon = shownMode.indexOf('epon-') === 0;
+
+	return {
+		available: true,
+		device: ponCfg.device,
+		is_epon: isEpon,
+		mode_active: activeMode,
+		mode_configured: cfgMode,
+		lifecycle: line.lifecycle || 'unknown',
+		optical_signal: line.optical_signal === true || line.optical_signal == 1,
+		phy_ready: line.phy_ready === true || line.pcs_sync === true,
+		sync_state: isEpon ? (line.pcs_sync ? 'in-sync' : 'hunt') : (line.xgtc_sync || 'unknown'),
+		rx_power_dbm: (fe && !fe.error && typeof fe.rx_power_dbm === 'number') ? fe.rx_power_dbm : null,
+		tx_power_dbm: (fe && !fe.error && typeof fe.tx_power_dbm === 'number') ? fe.tx_power_dbm : null,
+		temp_c: (fe && !fe.error && typeof fe.temperature_celsius === 'number') ? fe.temperature_celsius : null,
+		voltage_v: (fe && !fe.error && typeof fe.voltage_volts === 'number') ? fe.voltage_volts : null,
+		tx_bias_ma: (fe && !fe.error && typeof fe.tx_bias_ma === 'number') ? fe.tx_bias_ma : null,
+		calibration: fe && fe.calibration || 'unknown',
+		tx_gate_enabled: !!(fe && fe.tx_gate_enabled === true),
+		onu_state: reg.onu_state || null,
+		onu_id: reg.onu_id_valid === true ? reg.onu_id : null,
+		mpcp_state: reg.mpcp_state || null,
+		llid: reg.llid_valid === true ? reg.llid : null,
+		upstream_tx_armed: reg.upstream_tx_armed === true,
+		data_path_configured: dp.data_path_configured === true,
+		service_ready: dp.service_ready === true,
+		counters: {
+			sync_losses: cnt.sync_losses != null ? cnt.sync_losses : 0,
+			recoveries: cnt.recoveries != null ? cnt.recoveries : 0,
+			xgem_rx: cnt.xgem_rx != null ? cnt.xgem_rx : null,
+			xgem_tx: cnt.xgem_tx != null ? cnt.xgem_tx : null
+		},
+		protocol: proto ? {
+			channel_online: proto.channel_available === true,
+			loid_configured: proto.loid_configured === true,
+			auth: proto.authentication_meaning || proto.authentication_status || null,
+			olt_vendor: proto.olt_vendor_id || null,
+			olt_equipment: proto.olt_equipment_id || null,
+			backend_state: proto.backend_state || null,
+			vlan_ids: Array.isArray(proto.vlan_ids) ? proto.vlan_ids : [],
+			all_vlans: proto.data_path_all_vlans === true,
+			multicast_vlan_ids: Array.isArray(proto.multicast_vlan_ids) ? proto.multicast_vlan_ids : []
+		} : null
+	};
+}
+
+function formatUbiSummary(ubi) {
+	if (!ubi || ubi.required === false || (!ubi.present && ubi.required !== true))
+		return { note: '', tooltip: '', unhealthy: false };
+
+	var tipParts = [];
+	if (ubi.device)
+		tipParts.push(ubi.device);
+	if (typeof ubi.bad_peb_count === 'number')
+		tipParts.push(_('Bad PEBs: %d').format(ubi.bad_peb_count));
+	if (typeof ubi.max_ec === 'number')
+		tipParts.push(_('Max EC: %d').format(ubi.max_ec));
+	if (typeof ubi.avail_eraseblocks === 'number' && typeof ubi.total_eraseblocks === 'number')
+		tipParts.push(_('Free PEBs: %d/%d').format(ubi.avail_eraseblocks, ubi.total_eraseblocks));
+
+	if (ubi.healthy) {
+		var okNote = _('UBI volumes verified');
+		if (typeof ubi.bad_peb_count === 'number' && ubi.bad_peb_count > 0)
+			okNote += ', ' + _('Bad PEBs: %d').format(ubi.bad_peb_count);
+		return { note: okNote, tooltip: tipParts.join(' · '), unhealthy: false };
+	}
+
+	var vols = ubi.volumes || {};
+	var details = (ubi.missing || []).map(function(name) {
+		var v = vols[name];
+		if (!v)
+			return name;
+		if (v.corrupted)
+			return name + ' (' + _('corrupted') + ')';
+		if (v.data_bytes <= 0 || v.reserved_bytes <= 0)
+			return name + ' (' + _('empty') + ')';
+		return name;
+	});
+	return {
+		note: _('Check UBI: ') + (details.join(', ') || _('unknown')),
+		tooltip: tipParts.join(' · '),
+		unhealthy: true
+	};
+}
+
 return view.extend({
 	handleSaveApply: null,
 	handleSave: null,
@@ -298,16 +522,91 @@ return view.extend({
 
 	load: function() {
 		ensureStylesheet();
-		return this.fetchBundle();
-	},
-
-	fetchBundle: function() {
+		var self = this;
 		return Promise.all([
+			L.resolveDefault(callStatic(), {}),
 			L.resolveDefault(callSystemBoard(), {}),
 			L.resolveDefault(callSystemInfo(), {}),
 			L.resolveDefault(callNetDump(), {}),
-			L.resolveDefault(callTelemetry(), {})
+			L.resolveDefault(callFast(), {}),
+			L.resolveDefault(callServiceList(), {})
+		]).then(function(res) {
+			var staticData = res[0] || {};
+			return self.fetchPonTelemetry(staticData.pon_config).then(function(ponData) {
+				return {
+					staticData: staticData,
+					board: res[1] || {},
+					sysinfo: res[2] || {},
+					netDump: res[3] || {},
+					fast: res[4] || {},
+					serviceList: res[5] || {},
+					pon: ponData
+				};
+			});
+		});
+	},
+
+	fetchFastBundle: function() {
+		return Promise.all([
+			callSystemInfo(),
+			callNetDump(),
+			callFast()
 		]);
+	},
+
+	fetchPonTelemetry: function(ponCfg) {
+		if (!ponCfg || !ponCfg.configured || !ponCfg.device || !ponCfg.has_ponctl) {
+			return Promise.resolve({
+				available: false,
+				device: ponCfg && ponCfg.device || null,
+				mode_configured: ponCfg && ponCfg.mode_configured || ''
+			});
+		}
+
+		return L.resolveDefault(
+			fs.exec('/usr/sbin/ponctl', [ '--device', ponCfg.device, 'status', '--json' ]),
+			null
+		).then(function(res) {
+			var snap = parseJsonExec(res);
+			if (!snap || snap.schema_version !== 1 || !snap.line)
+				return shapePonTelemetry(ponCfg, null, null);
+
+			var line = snap.line || {};
+			var activeMode = (line.active_mode && line.active_mode !== 'none') ? line.active_mode : '';
+			var shownMode = activeMode || line.configured_mode || ponCfg.mode_configured || '';
+			var isEpon = shownMode.indexOf('epon-') === 0;
+			var wantProto = ponCfg.line && ponCfg.has_pondctl &&
+				((isEpon && ponCfg.has_oam) || (!isEpon && ponCfg.has_omci));
+
+			if (!wantProto)
+				return shapePonTelemetry(ponCfg, snap, null);
+
+			return L.resolveDefault(
+				fs.exec('/usr/bin/pondctl', [ 'status', '--line', ponCfg.line ]),
+				null
+			).then(function(protoRes) {
+				return shapePonTelemetry(ponCfg, snap, parseJsonExec(protoRes));
+			});
+		});
+	},
+
+	fetchSlowBundle: function() {
+		var st = this.initState();
+		var seq = ++st.slowSeq;
+		var ponCfg = st.staticData && st.staticData.pon_config;
+
+		return Promise.all([
+			L.resolveDefault(callServiceList(), null),
+			this.fetchPonTelemetry(ponCfg)
+		]).then(function(res) {
+			if (seq !== st.slowSeq)
+				return false;
+			if (res[0] !== null)
+				st.serviceList = res[0];
+			if (res[1])
+				st.pon = res[1];
+			return true;
+		});
 	},
 
 	initState: function() {
@@ -323,22 +622,39 @@ return view.extend({
 			portRates: {},
 			cpuUsage: { total: null, cores: [] },
 			scopeDev: 'pon0',
+			scopeMode: _('WAN optical uplink'),
 			history: [],
-			latest: null
+			slowSeq: 0,
+			staticData: {},
+			board: {},
+			sysinfo: {},
+			sessions: { wan4: null, wan6: null, lan: null, all: [] },
+			fast: {},
+			pon: { available: false },
+			serviceList: {}
 		};
 		return this._state;
 	},
 
-	ingestSample: function(bundle) {
+	ingestInitial: function(bundle) {
 		var st = this.initState();
-		var board = bundle[0] || {};
-		var sysinfo = bundle[1] || {};
-		var netDump = bundle[2] || {};
-		var telemetry = bundle[3] || {};
+		st.staticData = bundle.staticData || {};
+		st.board = bundle.board || {};
+		st.serviceList = bundle.serviceList || {};
+		st.pon = bundle.pon || { available: false };
+		this.ingestFast(bundle.sysinfo || {}, bundle.netDump || {}, bundle.fast || {});
+	},
 
-		var tsMs = Number(telemetry.ts_ms);
+	ingestFast: function(sysinfo, netDump, fast) {
+		var st = this.initState();
+		var f = fast || {};
+		var tsMs = Number(f.ts_ms);
+
+		if (st.prevTsMs !== null && Number.isFinite(tsMs) && tsMs < st.prevTsMs)
+			return false;
+
 		var dtMs = (st.prevTsMs !== null && Number.isFinite(tsMs)) ? (tsMs - st.prevTsMs) : 0;
-		var ports = (telemetry.chassis && Array.isArray(telemetry.chassis.ports)) ? telemetry.chassis.ports : [];
+		var ports = Array.isArray(f.ports) ? f.ports : [];
 
 		if (dtMs > 150) {
 			var nextRates = {};
@@ -357,7 +673,7 @@ return view.extend({
 			});
 			st.portRates = nextRates;
 
-			var curCpu = telemetry.cpu_stat;
+			var curCpu = f.cpu_stat;
 			if (curCpu && st.prevCpu && curCpu.total && st.prevCpu.total) {
 				var dTotal = curCpu.total.total - st.prevCpu.total.total;
 				var dBusy = curCpu.total.busy - st.prevCpu.total.busy;
@@ -386,11 +702,11 @@ return view.extend({
 				};
 			});
 			st.prevPorts = map;
-			if (telemetry.cpu_stat)
-				st.prevCpu = telemetry.cpu_stat;
+			if (f.cpu_stat)
+				st.prevCpu = f.cpu_stat;
 		}
 
-		var sessions = pickSessionInterfaces(netDump);
+		var sessions = pickSessionInterfaces(netDump || {});
 		var ponPort = ports.find(function(p) { return p.id === 'pon0'; });
 		var meterPortId = 'pon0';
 		var meterMode = _('WAN optical uplink');
@@ -405,100 +721,598 @@ return view.extend({
 				meterMode = _('LAN / relay port');
 			}
 		}
-		st.scopeDev = meterPortId;
+
+		if (st.scopeDev !== meterPortId) {
+			st.scopeDev = meterPortId;
+			st.history = [];
+		}
 		st.scopeMode = meterMode;
 
 		if (dtMs > 150) {
+			var meterPort = ports.find(function(p) { return p.id === meterPortId; }) ||
+				{ id: meterPortId, role: meterPortId === 'pon0' ? 'optical' : 'lan' };
 			var mr = st.portRates[meterPortId] || { rx_bps: 0, tx_bps: 0 };
-			st.history.push({ rx: mr.rx_bps, tx: mr.tx_bps });
+			var mtf = resolvePortTraffic(meterPort, mr);
+			st.history.push({ down: mtf.down_bps, up: mtf.up_bps });
 			if (st.history.length > HISTORY_LIMIT)
 				st.history.shift();
 		}
 
-		st.latest = {
-			board: board,
-			sysinfo: sysinfo,
-			sessions: sessions,
-			telemetry: telemetry
-		};
+		st.sysinfo = sysinfo || {};
+		st.sessions = sessions;
+		st.fast = f;
+		return true;
 	},
 
-	buildChassisSection: function() {
+	createShell: function() {
+		var self = this;
+		var refs = {};
+		this._refs = refs;
+
+		refs.errorBanner = E('div', {
+			'class': 'nnrrwrt-live-status',
+			'aria-live': 'polite',
+			'hidden': true
+		});
+
+		/* Chassis top */
+		refs.hostnameEl = E('h2', { 'class': 'nnrrwrt-hostname', 'translate': 'no' });
+		refs.modelTagEl = E('span', { 'class': 'nnrrwrt-model-tag', 'translate': 'no' });
+		refs.firmwareEl = E('strong', { 'translate': 'no' });
+		refs.kernelEl = E('strong', { 'translate': 'no' });
+		refs.uptimeEl = E('strong');
+		refs.thermalValEl = E('strong', { 'translate': 'no' });
+		refs.thermalItemEl = E('span', { 'class': 'nnrrwrt-meta-item', 'hidden': true }, [
+			_('Thermal'), ': ', refs.thermalValEl
+		]);
+
+		refs.ledStripEl = E('a', {
+			'class': 'nnrrwrt-led-strip',
+			'href': L.url('admin/system/leds'),
+			'aria-label': _('Configure front-panel LEDs'),
+			'hidden': true
+		});
+		refs.ledKey = '';
+		refs.ledNodes = {};
+
+		refs.pauseLabelEl = E('span');
+		refs.pauseBtn = E('button', {
+			'type': 'button',
+			'class': 'nnrrwrt-pause-btn',
+			'aria-pressed': 'false',
+			'click': function() {
+				self._state.paused = !self._state.paused;
+				self.updateDom();
+			}
+		}, [
+			E('span', { 'class': 'nnrrwrt-live-dot', 'aria-hidden': 'true' }),
+			refs.pauseLabelEl
+		]);
+
+		refs.portBayEl = E('div', { 'class': 'nnrrwrt-port-bay' });
+		refs.slotKey = '';
+		refs.slotNodes = {};
+
+		/* Port inspector */
+		refs.inspTitleEl = E('strong', { 'translate': 'no' });
+		refs.inspDescEl = E('span');
+		refs.inspMacEl = E('span', { 'class': 'nnrrwrt-inspector-code', 'translate': 'no', 'hidden': true });
+		refs.inspDownEl = E('span', { 'translate': 'no', 'hidden': true });
+		refs.inspUpEl = E('span', { 'translate': 'no', 'hidden': true });
+		refs.inspLinkEl = E('a', { 'class': 'nnrrwrt-inspector-link' });
+		refs.inspectorEl = E('div', { 'class': 'nnrrwrt-port-inspector', 'hidden': true }, [
+			E('div', { 'class': 'nnrrwrt-inspector-stats' }, [
+				refs.inspTitleEl,
+				refs.inspDescEl,
+				refs.inspMacEl,
+				refs.inspDownEl,
+				refs.inspUpEl
+			]),
+			refs.inspLinkEl
+		]);
+
+		var chassisSection = E('section', { 'class': 'nnrrwrt-chassis' }, [
+			E('div', { 'class': 'nnrrwrt-chassis-top' }, [
+				E('div', { 'class': 'nnrrwrt-identity' }, [
+					E('div', { 'class': 'nnrrwrt-identity-row' }, [
+						refs.hostnameEl,
+						refs.modelTagEl
+					]),
+					E('div', { 'class': 'nnrrwrt-meta-list' }, [
+						E('span', { 'class': 'nnrrwrt-meta-item' }, [ _('Firmware'), ': ', refs.firmwareEl ]),
+						E('span', { 'class': 'nnrrwrt-meta-item' }, [ _('Kernel'), ': ', refs.kernelEl ]),
+						E('span', { 'class': 'nnrrwrt-meta-item' }, [ _('Uptime'), ': ', refs.uptimeEl ]),
+						refs.thermalItemEl
+					])
+				]),
+				E('div', { 'class': 'nnrrwrt-chassis-actions' }, [
+					refs.ledStripEl,
+					refs.pauseBtn
+				])
+			]),
+			refs.portBayEl,
+			refs.inspectorEl
+		]);
+
+		/* Traffic & Session panel */
+		refs.downLabelTextEl = E('span');
+		refs.downTagWrapEl = E('span', { 'hidden': true }, [ ' (', (refs.downTagEl = E('span', { 'translate': 'no' })), ')' ]);
+		refs.downValEl = E('span', { 'class': 'nnrrwrt-rate-val' });
+		refs.downSubEl = E('span', { 'class': 'nnrrwrt-rate-sub' });
+
+		refs.upLabelTextEl = E('span');
+		refs.upTagWrapEl = E('span', { 'hidden': true }, [ ' (', (refs.upTagEl = E('span', { 'translate': 'no' })), ')' ]);
+		refs.upValEl = E('span', { 'class': 'nnrrwrt-rate-val' });
+		refs.upSubEl = E('span', { 'class': 'nnrrwrt-rate-sub' });
+
+		refs.scopeDevEl = E('span', { 'translate': 'no' });
+		refs.scopeModeEl = E('span');
+		refs.scopeCeilEl = E('span', { 'class': 'nnrrwrt-scope-ceil' });
+
+		var plotH = SCOPE_H - SCOPE_PAD_TOP - SCOPE_PAD_BOTTOM;
+		refs.scopeDownArea = svgEl('path', { 'fill': 'url(#nd-grad-rx)' });
+		refs.scopeUpArea = svgEl('path', { 'fill': 'url(#nd-grad-tx)' });
+		refs.scopeDownLine = svgEl('polyline', {
+			'fill': 'none',
+			'stroke': 'var(--nd-rx)',
+			'stroke-width': '2',
+			'vector-effect': 'non-scaling-stroke'
+		});
+		refs.scopeUpLine = svgEl('polyline', {
+			'fill': 'none',
+			'stroke': 'var(--nd-tx)',
+			'stroke-width': '1.75',
+			'vector-effect': 'non-scaling-stroke'
+		});
+		refs.scopeSvg = svgEl('svg', {
+			'class': 'nnrrwrt-scope-svg',
+			'viewBox': '0 0 ' + SCOPE_W + ' ' + SCOPE_H,
+			'preserveAspectRatio': 'none',
+			'role': 'img'
+		}, [
+			svgEl('defs', null, [
+				svgEl('linearGradient', { 'id': 'nd-grad-rx', 'x1': '0', 'y1': '0', 'x2': '0', 'y2': '1' }, [
+					svgEl('stop', { 'offset': '0%', 'stop-color': 'var(--nd-rx)', 'stop-opacity': '0.24' }),
+					svgEl('stop', { 'offset': '100%', 'stop-color': 'var(--nd-rx)', 'stop-opacity': '0.0' })
+				]),
+				svgEl('linearGradient', { 'id': 'nd-grad-tx', 'x1': '0', 'y1': '0', 'x2': '0', 'y2': '1' }, [
+					svgEl('stop', { 'offset': '0%', 'stop-color': 'var(--nd-tx)', 'stop-opacity': '0.22' }),
+					svgEl('stop', { 'offset': '100%', 'stop-color': 'var(--nd-tx)', 'stop-opacity': '0.0' })
+				])
+			]),
+			svgEl('line', {
+				'x1': '0', 'y1': (SCOPE_PAD_TOP + plotH * 0.25).toFixed(1),
+				'x2': String(SCOPE_W), 'y2': (SCOPE_PAD_TOP + plotH * 0.25).toFixed(1),
+				'stroke': 'var(--nd-border)', 'stroke-dasharray': '3 3', 'stroke-width': '1'
+			}),
+			svgEl('line', {
+				'x1': '0', 'y1': (SCOPE_PAD_TOP + plotH * 0.5).toFixed(1),
+				'x2': String(SCOPE_W), 'y2': (SCOPE_PAD_TOP + plotH * 0.5).toFixed(1),
+				'stroke': 'var(--nd-border)', 'stroke-dasharray': '3 3', 'stroke-width': '1'
+			}),
+			svgEl('line', {
+				'x1': '0', 'y1': (SCOPE_PAD_TOP + plotH * 0.75).toFixed(1),
+				'x2': String(SCOPE_W), 'y2': (SCOPE_PAD_TOP + plotH * 0.75).toFixed(1),
+				'stroke': 'var(--nd-border)', 'stroke-dasharray': '3 3', 'stroke-width': '1'
+			}),
+			refs.scopeDownArea,
+			refs.scopeUpArea,
+			refs.scopeDownLine,
+			refs.scopeUpLine
+		]);
+
+		refs.wan4El = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+		refs.wan6El = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+		refs.dnsEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+		refs.lanCtEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+
+		var trafficPanel = E('section', { 'class': 'nnrrwrt-panel' }, [
+			E('div', { 'class': 'nnrrwrt-panel-head' }, [
+				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('Upstream Throughput & Session')),
+				E('a', {
+					'class': 'nnrrwrt-panel-link',
+					'href': L.url('admin/network/network')
+				}, _('Manage interfaces'))
+			]),
+			E('div', { 'class': 'nnrrwrt-panel-body' }, [
+				E('div', { 'class': 'nnrrwrt-rates-row' }, [
+					E('div', { 'class': 'nnrrwrt-rate-group' }, [
+						E('div', { 'class': 'nnrrwrt-rate-item' }, [
+							E('span', { 'class': 'nnrrwrt-rate-label' }, [
+								E('span', { 'class': 'nnrrwrt-swatch is-rx', 'aria-hidden': 'true' }),
+								refs.downLabelTextEl,
+								refs.downTagWrapEl
+							]),
+							refs.downValEl,
+							refs.downSubEl
+						]),
+						E('div', { 'class': 'nnrrwrt-rate-item' }, [
+							E('span', { 'class': 'nnrrwrt-rate-label' }, [
+								E('span', { 'class': 'nnrrwrt-swatch is-tx', 'aria-hidden': 'true' }),
+								refs.upLabelTextEl,
+								refs.upTagWrapEl
+							]),
+							refs.upValEl,
+							refs.upSubEl
+						])
+					]),
+					E('span', { 'class': 'nnrrwrt-badge' }, [
+						refs.scopeDevEl,
+						': ',
+						refs.scopeModeEl
+					])
+				]),
+				E('div', { 'class': 'nnrrwrt-scope-wrap' }, [
+					refs.scopeCeilEl,
+					refs.scopeSvg
+				]),
+				E('div', { 'class': 'nnrrwrt-kv-grid' }, [
+					E('div', { 'class': 'nnrrwrt-kv' }, [
+						E('span', { 'class': 'nnrrwrt-kv-label' }, _('WAN IPv4')),
+						refs.wan4El
+					]),
+					E('div', { 'class': 'nnrrwrt-kv' }, [
+						E('span', { 'class': 'nnrrwrt-kv-label' }, _('WAN IPv6 & Prefix')),
+						refs.wan6El
+					]),
+					E('div', { 'class': 'nnrrwrt-kv' }, [
+						E('span', { 'class': 'nnrrwrt-kv-label' }, _('DNS & Session Uptime')),
+						refs.dnsEl
+					]),
+					E('div', { 'class': 'nnrrwrt-kv' }, [
+						E('span', { 'class': 'nnrrwrt-kv-label' }, _('LAN Gateway & Conntrack')),
+						refs.lanCtEl
+					])
+				])
+			])
+		]);
+
+		/* 10G PON Optical Transceiver panel */
+		refs.opticsLinkEl = E('a', {
+			'class': 'nnrrwrt-panel-link',
+			'href': L.url('admin/network/pon/status')
+		}, _('PON diagnostics'));
+		refs.opticsEmptyEl = E('div', { 'class': 'nnrrwrt-empty-state', 'hidden': true }, [
+			E('strong', {}, _('PON telemetry is not active')),
+			E('span', {}, _('Check fiber insertion on the SC/APC port or verify the line mode in PON configuration.'))
+		]);
+		refs.rxValEl = E('span', { 'class': 'nnrrwrt-optic-num' });
+		refs.txValEl = E('span', { 'class': 'nnrrwrt-optic-num' });
+		refs.bosaTempEl = E('span', { 'class': 'nnrrwrt-optic-num' });
+		refs.bosaSubEl = E('span', { 'class': 'nnrrwrt-rate-sub', 'hidden': true });
+		refs.opticJudgeEl = E('span', { 'class': 'nnrrwrt-rate-sub' });
+		refs.opticStateEl = E('span', { 'class': 'nnrrwrt-badge' });
+		refs.opticMarkerEl = E('span', { 'class': 'nnrrwrt-window-marker', 'hidden': true });
+		refs.opticModeEl = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
+		refs.opticAuthEl = E('span', { 'class': 'nnrrwrt-kv-val' });
+		refs.opticOltEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+		refs.opticVlanEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+
+		refs.opticsLiveEl = E('div', { 'style': 'display:flex;flex-direction:column;gap:1rem;flex:1' }, [
+			E('div', { 'class': 'nnrrwrt-optics-metrics' }, [
+				E('div', { 'class': 'nnrrwrt-optic-stat' }, [
+					E('span', { 'class': 'nnrrwrt-kv-label' }, _('Rx Optical Power')),
+					refs.rxValEl
+				]),
+				E('div', { 'class': 'nnrrwrt-optic-stat' }, [
+					E('span', { 'class': 'nnrrwrt-kv-label' }, _('Tx Optical Power')),
+					refs.txValEl
+				]),
+				E('div', { 'class': 'nnrrwrt-optic-stat' }, [
+					E('span', { 'class': 'nnrrwrt-kv-label' }, _('BOSA Laser')),
+					refs.bosaTempEl,
+					refs.bosaSubEl
+				])
+			]),
+			E('div', { 'class': 'nnrrwrt-window-meter' }, [
+				E('div', {
+					'style': 'display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap'
+				}, [
+					refs.opticJudgeEl,
+					refs.opticStateEl
+				]),
+				E('div', { 'class': 'nnrrwrt-window-track', 'aria-hidden': 'true' }, [
+					refs.opticMarkerEl
+				]),
+				E('div', { 'class': 'nnrrwrt-window-scale', 'aria-hidden': 'true' }, [
+					E('span', {}, '-32' + NBSP + 'dBm'),
+					E('span', {}, '-27' + NBSP + 'dBm'),
+					E('span', {}, '-8' + NBSP + 'dBm'),
+					E('span', {}, '-4' + NBSP + 'dBm')
+				])
+			]),
+			E('div', { 'class': 'nnrrwrt-kv-grid' }, [
+				E('div', { 'class': 'nnrrwrt-kv' }, [
+					E('span', { 'class': 'nnrrwrt-kv-label' }, _('Mode & Registration')),
+					refs.opticModeEl
+				]),
+				E('div', { 'class': 'nnrrwrt-kv' }, [
+					E('span', { 'class': 'nnrrwrt-kv-label' }, _('OMCI / OAM Auth')),
+					refs.opticAuthEl
+				]),
+				E('div', { 'class': 'nnrrwrt-kv' }, [
+					E('span', { 'class': 'nnrrwrt-kv-label' }, _('OLT Peer & Sync')),
+					refs.opticOltEl
+				]),
+				E('div', { 'class': 'nnrrwrt-kv' }, [
+					E('span', { 'class': 'nnrrwrt-kv-label' }, _('Service VLANs')),
+					refs.opticVlanEl
+				])
+			])
+		]);
+
+		var opticsPanel = E('section', { 'class': 'nnrrwrt-panel' }, [
+			E('div', { 'class': 'nnrrwrt-panel-head' }, [
+				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('10G PON Optical Transceiver')),
+				refs.opticsLinkEl
+			]),
+			E('div', { 'class': 'nnrrwrt-panel-body' }, [
+				refs.opticsEmptyEl,
+				refs.opticsLiveEl
+			])
+		]);
+
+		/* Silicon & Offload panel */
+		refs.ppeHeadlineEl = E('span', { 'class': 'nnrrwrt-ppe-count' });
+		refs.ppeBreakdownEl = E('span', { 'class': 'nnrrwrt-rate-sub', 'translate': 'no' });
+		refs.chipOffloadEl = E('span', { 'class': 'nnrrwrt-chip' });
+		refs.chipFullconeEl = E('span', { 'class': 'nnrrwrt-chip is-active', 'hidden': true }, 'FullCone NAT');
+		refs.chipSteeringEl = E('span', { 'class': 'nnrrwrt-chip is-active', 'hidden': true }, _('Packet Steering'));
+		refs.chipEip93El = E('span', { 'class': 'nnrrwrt-chip is-active', 'translate': 'no', 'hidden': true }, 'EIP-93 Crypto');
+
+		refs.cpuValEl = E('span', { 'class': 'nnrrwrt-meter-val' });
+		refs.cpuFillEl = E('div', { 'class': 'nnrrwrt-bar-fill' });
+		refs.coresRowEl = E('div', { 'class': 'nnrrwrt-cores-row', 'hidden': true });
+		refs.coreCount = 0;
+		refs.coreValEls = [];
+
+		refs.memValEl = E('span', { 'class': 'nnrrwrt-meter-val' });
+		refs.memCacheFillEl = E('div', { 'class': 'nnrrwrt-bar-fill is-secondary' });
+		refs.memUsedFillEl = E('div', { 'class': 'nnrrwrt-bar-fill' });
+
+		refs.storageTitleEl = E('span', { 'class': 'nnrrwrt-meter-title' });
+		refs.storageValEl = E('span', { 'class': 'nnrrwrt-meter-val' });
+		refs.storageFillEl = E('div', { 'class': 'nnrrwrt-bar-fill is-teal' });
+
+		var siliconPanel = E('section', { 'class': 'nnrrwrt-panel' }, [
+			E('div', { 'class': 'nnrrwrt-panel-head' }, [
+				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('AN7581 Silicon & Hardware Offload')),
+				E('a', {
+					'class': 'nnrrwrt-panel-link',
+					'href': L.url('admin/network/pon/config')
+				}, _('Calibration & UBI backup'))
+			]),
+			E('div', { 'class': 'nnrrwrt-panel-body' }, [
+				E('div', { 'class': 'nnrrwrt-ppe-box' }, [
+					E('div', { 'class': 'nnrrwrt-ppe-top' }, [
+						refs.ppeHeadlineEl,
+						refs.ppeBreakdownEl
+					]),
+					E('div', { 'class': 'nnrrwrt-chip-row' }, [
+						refs.chipOffloadEl,
+						refs.chipFullconeEl,
+						refs.chipSteeringEl,
+						refs.chipEip93El
+					])
+				]),
+				E('div', { 'class': 'nnrrwrt-meter-list' }, [
+					E('div', { 'class': 'nnrrwrt-meter' }, [
+						E('div', { 'class': 'nnrrwrt-meter-head' }, [
+							E('span', { 'class': 'nnrrwrt-meter-title' }, _('CPU Utilization')),
+							refs.cpuValEl
+						]),
+						E('div', { 'class': 'nnrrwrt-bar-track', 'aria-hidden': 'true' }, [
+							refs.cpuFillEl
+						]),
+						refs.coresRowEl
+					]),
+					E('div', { 'class': 'nnrrwrt-meter' }, [
+						E('div', { 'class': 'nnrrwrt-meter-head' }, [
+							E('span', { 'class': 'nnrrwrt-meter-title' }, _('Memory')),
+							refs.memValEl
+						]),
+						E('div', { 'class': 'nnrrwrt-bar-track', 'aria-hidden': 'true' }, [
+							refs.memCacheFillEl,
+							refs.memUsedFillEl
+						])
+					]),
+					E('div', { 'class': 'nnrrwrt-meter' }, [
+						E('div', { 'class': 'nnrrwrt-meter-head' }, [
+							refs.storageTitleEl,
+							refs.storageValEl
+						]),
+						E('div', { 'class': 'nnrrwrt-bar-track', 'aria-hidden': 'true' }, [
+							refs.storageFillEl
+						])
+					])
+				])
+			])
+		]);
+
+		/* Services panel */
+		refs.svcSummaryEl = E('div', { 'class': 'nnrrwrt-rate-sub' });
+		refs.svcGridEl = E('div', { 'class': 'nnrrwrt-svc-grid' });
+		refs.svcKey = '';
+		refs.svcNodes = {};
+
+		var servicesPanel = E('section', { 'class': 'nnrrwrt-panel' }, [
+			E('div', { 'class': 'nnrrwrt-panel-head' }, [
+				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('Service Runtime & Navigation')),
+				E('a', {
+					'class': 'nnrrwrt-panel-link',
+					'href': L.url('admin/system/startup')
+				}, _('Manage startup'))
+			]),
+			E('div', { 'class': 'nnrrwrt-panel-body' }, [
+				refs.svcSummaryEl,
+				refs.svcGridEl,
+				E('div', { 'class': 'nnrrwrt-svc-note' },
+					_('Optional services such as Tailscale and DDNS stay stopped until configured and enabled.'))
+			])
+		]);
+
+		return E('div', { 'class': 'nnrrwrt-dash' }, [
+			refs.errorBanner,
+			chassisSection,
+			E('div', { 'class': 'nnrrwrt-band nnrrwrt-band-top' }, [
+				trafficPanel,
+				opticsPanel
+			]),
+			E('div', { 'class': 'nnrrwrt-band nnrrwrt-band-bottom' }, [
+				siliconPanel,
+				servicesPanel
+			])
+		]);
+	},
+
+	updateChassis: function() {
 		var self = this;
 		var st = this._state;
-		var data = st.latest;
-		var board = data.board || {};
-		var sysinfo = data.sysinfo || {};
-		var tel = data.telemetry || {};
-		var pon = tel.pon || {};
-		var chassis = tel.chassis || {};
-		var ports = Array.isArray(chassis.ports) ? chassis.ports : [];
-		var usbList = Array.isArray(chassis.usb) ? chassis.usb : [];
-		var leds = Array.isArray(chassis.leds) ? chassis.leds : [];
+		var refs = this._refs;
+		var board = st.board || {};
+		var sysinfo = st.sysinfo || {};
+		var staticData = st.staticData || {};
+		var fast = st.fast || {};
+		var pon = st.pon || {};
+		var ports = Array.isArray(fast.ports) ? fast.ports : [];
+		var usbList = Array.isArray(fast.usb) ? fast.usb : [];
+		var leds = Array.isArray(fast.leds) ? fast.leds : [];
 
 		var hostname = board.hostname || 'NNRRWrt';
 		var model = board.model || 'Nokia XG-040G-MD';
-		var variantTag = tel.variant === 'usb-sfp' ? 'USB-SFP' : 'UBI';
+		var variantTag = staticData.variant === 'usb-sfp' ? 'USB-SFP' : 'UBI';
 		var modelLabel = model.toUpperCase().indexOf('(' + variantTag.toUpperCase() + ')') >= 0
 			? model
 			: (model + ' (' + variantTag + ')');
 		var releaseDesc = (board.release && (board.release.description || board.release.version)) || 'NNRRWrt';
 		var kernel = board.kernel || '—';
 
+		setText(refs.hostnameEl, hostname);
+		setText(refs.modelTagEl, modelLabel);
+		setText(refs.firmwareEl, releaseDesc);
+		setText(refs.kernelEl, kernel);
+		setText(refs.uptimeEl, formatDuration(sysinfo.uptime));
+
 		var tempParts = [];
-		if (typeof tel.soc_temp_c === 'number')
-			tempParts.push('SoC ' + fmtNum(tel.soc_temp_c, 1, 1) + NBSP + '°C');
-		if (typeof tel.cpu_die_temp_c === 'number')
-			tempParts.push('CPU ' + fmtNum(tel.cpu_die_temp_c, 1, 1) + NBSP + '°C');
+		if (typeof fast.soc_temp_c === 'number')
+			tempParts.push('SoC ' + fmtNum(fast.soc_temp_c, 1, 1) + NBSP + '°C');
+		if (typeof fast.cpu_die_temp_c === 'number')
+			tempParts.push('CPU ' + fmtNum(fast.cpu_die_temp_c, 1, 1) + NBSP + '°C');
 		if (typeof pon.temp_c === 'number')
 			tempParts.push('BOSA ' + fmtNum(pon.temp_c, 1, 1) + NBSP + '°C');
+		setHidden(refs.thermalItemEl, tempParts.length === 0);
+		if (tempParts.length > 0)
+			setText(refs.thermalValEl, tempParts.join(' / '));
 
-		var ledNodes = leds.map(function(led) {
-			var dotClass = 'nnrrwrt-led-dot';
-			if (led.lit)
-				dotClass += ' is-' + (led.color || 'green');
-			if (led.blinking)
-				dotClass += ' is-blinking';
-			var tip = led.label + ' (' + led.sysfs + '): ' +
-				(led.blinking ? _('Blinking') : (led.lit ? _('On') : _('Off'))) +
-				' [' + (led.trigger || 'none') + ']';
-			return E('span', {
-				'class': 'nnrrwrt-led-pill' + (led.lit ? ' is-lit' : ''),
-				'title': tip,
-				'translate': 'no'
-			}, [
-				E('span', { 'class': dotClass, 'aria-hidden': 'true' }),
-				led.label
-			]);
-		});
-
-		var pauseBtn = E('button', {
-			'type': 'button',
-			'class': 'nnrrwrt-pause-btn' + (st.paused ? ' is-paused' : ''),
-			'aria-pressed': st.paused ? 'true' : 'false',
-			'click': function() {
-				st.paused = !st.paused;
-				self.refreshDom();
+		/* Front-panel LED strip (in-place update) */
+		setHidden(refs.ledStripEl, leds.length === 0);
+		if (leds.length > 0) {
+			var ledKey = leds.map(function(l) { return l.sysfs; }).join('|');
+			if (ledKey !== refs.ledKey) {
+				refs.ledKey = ledKey;
+				refs.ledNodes = {};
+				var ledFrags = leds.map(function(led) {
+					var dot = E('span', { 'class': 'nnrrwrt-led-dot', 'aria-hidden': 'true' });
+					var pill = E('span', { 'class': 'nnrrwrt-led-pill', 'translate': 'no' }, [ dot, led.label ]);
+					refs.ledNodes[led.sysfs] = { pill: pill, dot: dot };
+					return pill;
+				});
+				dom.content(refs.ledStripEl, ledFrags);
 			}
-		}, [
-			E('span', { 'class': 'nnrrwrt-live-dot', 'aria-hidden': 'true' }),
-			st.paused ? _('Resume updates') : _('Pause updates')
-		]);
+			leds.forEach(function(led) {
+				var node = refs.ledNodes[led.sysfs];
+				if (!node)
+					return;
+				var evaluated = evalPonLedState(led, pon);
+				var dotClass = 'nnrrwrt-led-dot';
+				if (evaluated.lit)
+					dotClass += ' is-' + (led.color || 'green');
+				if (evaluated.blinking)
+					dotClass += ' is-blinking';
+				var tip = led.label + ' (' + led.sysfs + '): ' +
+					(evaluated.blinking ? _('Blinking') : (evaluated.lit ? _('On') : _('Off'))) +
+					' [' + (led.trigger || 'none') + ']';
+				setClass(node.pill, 'nnrrwrt-led-pill' + (evaluated.lit ? ' is-lit' : ''));
+				setAttr(node.pill, 'title', tip);
+				setClass(node.dot, dotClass);
+			});
+		}
 
+		/* Pause button */
+		setClass(refs.pauseBtn, 'nnrrwrt-pause-btn' + (st.paused ? ' is-paused' : ''));
+		setAttr(refs.pauseBtn, 'aria-pressed', st.paused ? 'true' : 'false');
+		setText(refs.pauseLabelEl, st.paused ? _('Resume updates') : _('Pause updates'));
+
+		/* Port bay */
 		var allSlots = [];
 		ports.forEach(function(p) {
-			allSlots.push({ kind: 'net', item: p, id: p.id });
+			allSlots.push({ kind: 'net', item: p, id: p.id, role: p.role });
 		});
 		usbList.forEach(function(u) {
-			allSlots.push({ kind: 'usb', item: u, id: u.id });
+			allSlots.push({ kind: 'usb', item: u, id: u.id, role: 'usb' });
 		});
 
 		var selectedExists = allSlots.some(function(s) { return s.id === st.selectedPort; });
 		if (!selectedExists && allSlots.length > 0)
 			st.selectedPort = allSlots[0].id;
 
-		var portButtons = allSlots.map(function(slot) {
+		var slotKey = allSlots.map(function(s) { return s.kind + ':' + s.id + ':' + s.role; }).join('|');
+		if (slotKey !== refs.slotKey) {
+			refs.slotKey = slotKey;
+			refs.slotNodes = {};
+			var buttons = allSlots.map(function(slot) {
+				var nameEl = E('span', { 'class': 'nnrrwrt-port-name', 'translate': 'no' }, slot.item.label);
+				var lampEl = E('span', { 'class': 'nnrrwrt-port-lamp', 'aria-hidden': 'true' });
+				var speedEl = E('div', { 'class': 'nnrrwrt-port-speed' });
+				var downTextEl = E('span');
+				var upTextEl = E('span');
+				var ratesEl = E('div', { 'class': 'nnrrwrt-port-rates', 'translate': 'no', 'hidden': true }, [
+					E('div', { 'class': 'nnrrwrt-port-rate-line' }, [
+						E('span', { 'class': 'nnrrwrt-port-arrow is-down', 'aria-hidden': 'true' }, '↓'),
+						downTextEl
+					]),
+					E('div', { 'class': 'nnrrwrt-port-rate-line' }, [
+						E('span', { 'class': 'nnrrwrt-port-arrow is-up', 'aria-hidden': 'true' }, '↑'),
+						upTextEl
+					])
+				]);
+				var idleRateEl = E('div', { 'class': 'nnrrwrt-port-rate', 'translate': 'no' });
+				var btn = E('button', {
+					'type': 'button',
+					'class': 'nnrrwrt-port-btn',
+					'aria-pressed': 'false',
+					'click': function() {
+						st.selectedPort = slot.id;
+						syncUrlPort(slot.id);
+						self.updateDom();
+					}
+				}, [
+					E('div', { 'class': 'nnrrwrt-port-head' }, [ nameEl, lampEl ]),
+					renderSocketGraphic(slot.role),
+					speedEl,
+					slot.kind === 'net' ? ratesEl : null,
+					idleRateEl
+				]);
+				refs.slotNodes[slot.id] = {
+					btn: btn,
+					lampEl: lampEl,
+					speedEl: speedEl,
+					ratesEl: ratesEl,
+					downTextEl: downTextEl,
+					upTextEl: upTextEl,
+					idleRateEl: idleRateEl
+				};
+				return btn;
+			});
+			dom.content(refs.portBayEl, buttons);
+		}
+
+		allSlots.forEach(function(slot) {
+			var node = refs.slotNodes[slot.id];
+			if (!node)
+				return;
 			var isSelected = slot.id === st.selectedPort;
+
 			if (slot.kind === 'net') {
 				var p = slot.item;
 				var isOptical = p.role === 'optical';
@@ -514,275 +1328,167 @@ return view.extend({
 				}
 
 				var speedText = _('Unplugged');
-				if (isOptical) {
+				if (isOptical)
 					speedText = isUp ? ponModeLabel(pon.mode_active || pon.mode_configured || '10G PON') : _('No signal');
-				} else if (isUp) {
+				else if (isUp)
 					speedText = formatLinkSpeed(p.speed_mbps);
-				}
 
 				var r = st.portRates[p.id] || { rx_bps: 0, tx_bps: 0 };
 				var tf = resolvePortTraffic(p, r);
-				var rateNode = isUp
-					? E('div', { 'class': 'nnrrwrt-port-rates', 'translate': 'no' }, [
-						E('div', { 'class': 'nnrrwrt-port-rate-line' }, [
-							E('span', { 'class': 'nnrrwrt-port-arrow is-down', 'aria-hidden': 'true' }, '↓'),
-							formatBitrate(tf.down_bps)
-						]),
-						E('div', { 'class': 'nnrrwrt-port-rate-line' }, [
-							E('span', { 'class': 'nnrrwrt-port-arrow is-up', 'aria-hidden': 'true' }, '↑'),
-							formatBitrate(tf.up_bps)
-						])
-					])
-					: E('div', { 'class': 'nnrrwrt-port-rate', 'translate': 'no' },
-						p.max_mbps >= 2500 ? (fmtNum(p.max_mbps / 1000, 1, 0) + 'G') : '1G');
 
-				return E('button', {
-					'type': 'button',
-					'class': 'nnrrwrt-port-btn' + (isUp ? ' is-up' : '') + (isSelected ? ' is-selected' : ''),
-					'aria-pressed': isSelected ? 'true' : 'false',
-					'click': function() {
-						st.selectedPort = p.id;
-						syncUrlPort(p.id);
-						self.refreshDom();
-					}
-				}, [
-					E('div', { 'class': 'nnrrwrt-port-head' }, [
-						E('span', { 'class': 'nnrrwrt-port-name', 'translate': 'no' }, p.label),
-						E('span', { 'class': lampCls, 'aria-hidden': 'true' })
-					]),
-					renderSocketGraphic(p.role),
-					E('div', { 'class': 'nnrrwrt-port-speed' }, speedText),
-					rateNode
-				]);
-			}
-
-			var u = slot.item;
-			var usbUp = u.connected === true;
-			var usbSpeed = usbUp ? formatLinkSpeed(u.max_speed_mbps) : _('Empty slot');
-			var usbDevName = (usbUp && u.devices && u.devices[0])
-				? u.devices[0].product
-				: 'USB 3.0 / 2.0';
-
-			return E('button', {
-				'type': 'button',
-				'class': 'nnrrwrt-port-btn' + (usbUp ? ' is-up' : '') + (isSelected ? ' is-selected' : ''),
-				'aria-pressed': isSelected ? 'true' : 'false',
-				'click': function() {
-					st.selectedPort = u.id;
-					syncUrlPort(u.id);
-					self.refreshDom();
+				setClass(node.btn, 'nnrrwrt-port-btn' + (isUp ? ' is-up' : '') + (isSelected ? ' is-selected' : ''));
+				setAttr(node.btn, 'aria-pressed', isSelected ? 'true' : 'false');
+				setClass(node.lampEl, lampCls);
+				setText(node.speedEl, speedText);
+				setHidden(node.ratesEl, !isUp);
+				setHidden(node.idleRateEl, isUp);
+				if (isUp) {
+					setText(node.downTextEl, formatBitrate(tf.down_bps));
+					setText(node.upTextEl, formatBitrate(tf.up_bps));
+				} else {
+					setText(node.idleRateEl, p.max_mbps >= 2500 ? (fmtNum(p.max_mbps / 1000, 1, 0) + 'G') : '1G');
 				}
-			}, [
-				E('div', { 'class': 'nnrrwrt-port-head' }, [
-					E('span', { 'class': 'nnrrwrt-port-name', 'translate': 'no' }, u.label),
-					E('span', {
-						'class': 'nnrrwrt-port-lamp' + (usbUp ? ' is-fast' : ''),
-						'aria-hidden': 'true'
-					})
-				]),
-				renderSocketGraphic('usb'),
-				E('div', { 'class': 'nnrrwrt-port-speed' }, usbSpeed),
-				E('div', { 'class': 'nnrrwrt-port-rate', 'translate': 'no' }, usbDevName)
-			]);
+			} else {
+				var u = slot.item;
+				var usbUp = u.connected === true;
+				var usbSpeed = usbUp ? formatLinkSpeed(u.max_speed_mbps) : _('Empty slot');
+				var usbDevName = (usbUp && u.devices && u.devices[0])
+					? u.devices[0].product
+					: 'USB 3.0 / 2.0';
+
+				setClass(node.btn, 'nnrrwrt-port-btn' + (usbUp ? ' is-up' : '') + (isSelected ? ' is-selected' : ''));
+				setAttr(node.btn, 'aria-pressed', isSelected ? 'true' : 'false');
+				setClass(node.lampEl, 'nnrrwrt-port-lamp' + (usbUp ? ' is-fast' : ''));
+				setText(node.speedEl, usbSpeed);
+				setText(node.idleRateEl, usbDevName);
+			}
 		});
 
-		var activeSlot = allSlots.find(function(s) { return s.id === st.selectedPort; }) || allSlots[0];
-		var inspector = this.buildPortInspector(activeSlot, pon);
+		/* Port inspector */
+		var activeSlot = allSlots.find(function(s) { return s.id === st.selectedPort; }) || allSlots[0] || null;
+		setHidden(refs.inspectorEl, !activeSlot);
+		if (activeSlot) {
+			if (activeSlot.kind === 'usb') {
+				var uSlot = activeSlot.item;
+				var devs = Array.isArray(uSlot.devices) ? uSlot.devices : [];
+				var summary = devs.length > 0
+					? devs.map(function(d) {
+						return d.product + ' (' + formatLinkSpeed(d.speed_mbps) + ')';
+					}).join(', ')
+					: _('No USB peripheral attached');
+				setText(refs.inspTitleEl, uSlot.label);
+				setText(refs.inspDescEl, summary);
+				setAttr(refs.inspDescEl, 'translate', devs.length > 0 ? 'no' : null);
+				setHidden(refs.inspMacEl, true);
+				setHidden(refs.inspDownEl, true);
+				setHidden(refs.inspUpEl, true);
+				setAttr(refs.inspLinkEl, 'href', L.url('admin/system/mounts'));
+				setText(refs.inspLinkEl, _('Mount points'));
+			} else {
+				var pSlot = activeSlot.item;
+				var pRate = st.portRates[pSlot.id] || { rx_bps: 0, tx_bps: 0 };
+				var pTf = resolvePortTraffic(pSlot, pRate);
+				var pIsOptical = pSlot.role === 'optical';
+				var linkDesc = pSlot.up ? formatLinkSpeed(pSlot.speed_mbps) : _('Link down');
+				if (pIsOptical) {
+					linkDesc = pon.available
+						? (ponModeLabel(pon.mode_active || pon.mode_configured) + ', ' + ponStateSummary(pon).text)
+						: (pSlot.up ? _('Interface up') : _('Link down'));
+				} else if (pSlot.up && pSlot.duplex) {
+					linkDesc += ' ' + (pSlot.duplex === 'full' ? _('Full duplex') : _('Half duplex'));
+				}
 
-		return E('section', { 'class': 'nnrrwrt-chassis' }, [
-			E('div', { 'class': 'nnrrwrt-chassis-top' }, [
-				E('div', { 'class': 'nnrrwrt-identity' }, [
-					E('div', { 'class': 'nnrrwrt-identity-row' }, [
-						E('h2', { 'class': 'nnrrwrt-hostname', 'translate': 'no' }, hostname),
-						E('span', { 'class': 'nnrrwrt-model-tag', 'translate': 'no' }, modelLabel)
-					]),
-					E('div', { 'class': 'nnrrwrt-meta-list' }, [
-						E('span', { 'class': 'nnrrwrt-meta-item' }, [
-							_('Firmware'), ': ', E('strong', { 'translate': 'no' }, releaseDesc)
-						]),
-						E('span', { 'class': 'nnrrwrt-meta-item' }, [
-							_('Kernel'), ': ', E('strong', { 'translate': 'no' }, kernel)
-						]),
-						E('span', { 'class': 'nnrrwrt-meta-item' }, [
-							_('Uptime'), ': ', E('strong', {}, formatDuration(sysinfo.uptime))
-						]),
-						tempParts.length > 0 ? E('span', { 'class': 'nnrrwrt-meta-item' }, [
-							_('Thermal'), ': ', E('strong', { 'translate': 'no' }, tempParts.join(' / '))
-						]) : null
-					])
-				]),
-				E('div', { 'class': 'nnrrwrt-chassis-actions' }, [
-					leds.length > 0 ? E('a', {
-						'class': 'nnrrwrt-led-strip',
-						'href': L.url('admin/system/leds'),
-						'aria-label': _('Configure front-panel LEDs')
-					}, ledNodes) : null,
-					pauseBtn
-				])
-			]),
-			E('div', { 'class': 'nnrrwrt-port-bay' }, portButtons),
-			inspector
-		]);
+				setText(refs.inspTitleEl, pSlot.label + ' (' + pSlot.id + ')');
+				setText(refs.inspDescEl, linkDesc);
+				setAttr(refs.inspDescEl, 'translate', null);
+				setHidden(refs.inspMacEl, !pSlot.mac);
+				if (pSlot.mac)
+					setText(refs.inspMacEl, pSlot.mac.toUpperCase());
+				setHidden(refs.inspDownEl, false);
+				setHidden(refs.inspUpEl, false);
+				setText(refs.inspDownEl, '↓ ' + pTf.down_tag + ' ' + formatBitrate(pTf.down_bps) + ' (' + formatBytes(pTf.down_bytes) + ')');
+				setText(refs.inspUpEl, '↑ ' + pTf.up_tag + ' ' + formatBitrate(pTf.up_bps) + ' (' + formatBytes(pTf.up_bytes) + ')');
+				setAttr(refs.inspLinkEl, 'href', pIsOptical ? L.url('admin/network/pon/status') : L.url('admin/network/network'));
+				setText(refs.inspLinkEl, pIsOptical ? _('PON diagnostics') : _('Network interfaces'));
+			}
+		}
 	},
 
-	buildPortInspector: function(slot, pon) {
-		if (!slot)
-			return null;
+	updateTrafficPanel: function() {
+		var st = this._state;
+		var refs = this._refs;
+		var fast = st.fast || {};
+		var sessions = st.sessions || {};
+		var ports = Array.isArray(fast.ports) ? fast.ports : [];
+		var dev = st.scopeDev || 'pon0';
+		var isOpticalScope = dev === 'pon0';
+		var portObj = ports.find(function(p) { return p.id === dev; }) ||
+			{ id: dev, role: isOpticalScope ? 'optical' : 'lan' };
+		var curRate = st.portRates[dev] || { rx_bps: 0, tx_bps: 0 };
+		var tf = resolvePortTraffic(portObj, curRate);
 
-		if (slot.kind === 'usb') {
-			var u = slot.item;
-			var devs = Array.isArray(u.devices) ? u.devices : [];
-			var summary = devs.length > 0
-				? devs.map(function(d) {
-					return d.product + ' (' + formatLinkSpeed(d.speed_mbps) + ')';
-				}).join(', ')
-				: _('No USB peripheral attached');
+		setText(refs.downLabelTextEl, _('Downstream'));
+		setHidden(refs.downTagWrapEl, isOpticalScope);
+		if (!isOpticalScope)
+			setText(refs.downTagEl, tf.down_tag);
+		setText(refs.downValEl, formatBitrate(tf.down_bps));
+		setText(refs.downSubEl, _('Total') + ': ' + formatBytes(tf.down_bytes));
 
-			return E('div', { 'class': 'nnrrwrt-port-inspector' }, [
-				E('div', { 'class': 'nnrrwrt-inspector-stats' }, [
-					E('strong', { 'translate': 'no' }, u.label),
-					E('span', { 'translate': 'no' }, summary)
-				]),
-				E('a', {
-					'class': 'nnrrwrt-inspector-link',
-					'href': L.url('admin/system/mounts')
-				}, _('Mount points'))
-			]);
-		}
+		setText(refs.upLabelTextEl, _('Upstream'));
+		setHidden(refs.upTagWrapEl, isOpticalScope);
+		if (!isOpticalScope)
+			setText(refs.upTagEl, tf.up_tag);
+		setText(refs.upValEl, formatBitrate(tf.up_bps));
+		setText(refs.upSubEl, _('Total') + ': ' + formatBytes(tf.up_bytes));
 
-		var p = slot.item;
-		var r = this._state.portRates[p.id] || { rx_bps: 0, tx_bps: 0 };
-		var tf = resolvePortTraffic(p, r);
-		var isOptical = p.role === 'optical';
-		var linkDesc = p.up ? formatLinkSpeed(p.speed_mbps) : _('Link down');
-		if (isOptical) {
-			linkDesc = pon.available
-				? (ponModeLabel(pon.mode_active || pon.mode_configured) + ', ' + ponStateSummary(pon).text)
-				: (p.up ? _('Interface up') : _('Link down'));
-		} else if (p.up && p.duplex) {
-			linkDesc += ' ' + (p.duplex === 'full' ? _('Full duplex') : _('Half duplex'));
-		}
+		setText(refs.scopeDevEl, dev);
+		setText(refs.scopeModeEl, st.scopeMode || _('Optical uplink'));
 
-		var destUrl = isOptical ? L.url('admin/network/pon/status') : L.url('admin/network/network');
-		var destText = isOptical ? _('PON diagnostics') : _('Network interfaces');
+		/* Update persistent SVG paths in place */
+		var peak = 0;
+		st.history.forEach(function(h) {
+			if (h.down > peak) peak = h.down;
+			if (h.up > peak) peak = h.up;
+		});
+		var ceiling = computeScopeCeiling(peak);
+		setText(refs.scopeCeilEl, _('Scale') + ': ' + formatBitrate(ceiling));
 
-		return E('div', { 'class': 'nnrrwrt-port-inspector' }, [
-			E('div', { 'class': 'nnrrwrt-inspector-stats' }, [
-				E('strong', { 'translate': 'no' }, p.label + ' (' + p.id + ')'),
-				E('span', {}, linkDesc),
-				p.mac ? codeSpan(p.mac.toUpperCase(), 'nnrrwrt-inspector-code') : null,
-				E('span', { 'translate': 'no' }, '↓ ' + tf.down_tag + ' ' + formatBitrate(tf.down_bps) + ' (' + formatBytes(tf.down_bytes) + ')'),
-				E('span', { 'translate': 'no' }, '↑ ' + tf.up_tag + ' ' + formatBitrate(tf.up_bps) + ' (' + formatBytes(tf.up_bytes) + ')')
-			]),
-			E('a', { 'class': 'nnrrwrt-inspector-link', 'href': destUrl }, destText)
-		]);
-	},
-
-	buildThroughputScopeSvg: function(history, ceiling) {
-		var w = 600;
-		var h = 132;
-		var padTop = 10;
-		var padBottom = 6;
-		var plotH = h - padTop - padBottom;
+		var plotH = SCOPE_H - SCOPE_PAD_TOP - SCOPE_PAD_BOTTOM;
 		var n = HISTORY_LIMIT;
-		var stepX = w / (n - 1);
-
+		var stepX = SCOPE_W / (n - 1);
 		var samples = [];
-		var padCount = Math.max(0, n - history.length);
+		var padCount = Math.max(0, n - st.history.length);
 		for (var i = 0; i < padCount; i++)
-			samples.push({ rx: 0, tx: 0 });
-		for (var j = 0; j < history.length; j++)
-			samples.push(history[j]);
+			samples.push({ down: 0, up: 0 });
+		for (var j = 0; j < st.history.length; j++)
+			samples.push(st.history[j]);
 
 		function buildPoints(key) {
 			var pts = [];
 			for (var idx = 0; idx < samples.length; idx++) {
 				var x = idx * stepX;
 				var ratio = Math.min(1, Math.max(0, (samples[idx][key] || 0) / ceiling));
-				var y = padTop + plotH * (1 - ratio);
+				var y = SCOPE_PAD_TOP + plotH * (1 - ratio);
 				pts.push(x.toFixed(1) + ',' + y.toFixed(1));
 			}
 			return pts;
 		}
 
-		var rxPts = buildPoints('rx');
-		var txPts = buildPoints('tx');
-		var baseLineY = (padTop + plotH).toFixed(1);
-		var rxArea = 'M0,' + baseLineY + ' L' + rxPts.join(' L') + ' L' + w + ',' + baseLineY + ' Z';
-		var txArea = 'M0,' + baseLineY + ' L' + txPts.join(' L') + ' L' + w + ',' + baseLineY + ' Z';
+		var downPts = buildPoints('down');
+		var upPts = buildPoints('up');
+		var baseLineY = (SCOPE_PAD_TOP + plotH).toFixed(1);
+		var downArea = 'M0,' + baseLineY + ' L' + downPts.join(' L') + ' L' + SCOPE_W + ',' + baseLineY + ' Z';
+		var upArea = 'M0,' + baseLineY + ' L' + upPts.join(' L') + ' L' + SCOPE_W + ',' + baseLineY + ' Z';
+		var cur = samples[samples.length - 1] || { down: 0, up: 0 };
 
-		var cur = samples[samples.length - 1] || { rx: 0, tx: 0 };
-		var ariaText = _('Downstream') + ' ' + formatBitrate(cur.rx) + ', ' +
-			_('Upstream') + ' ' + formatBitrate(cur.tx);
+		setAttr(refs.scopeSvg, 'aria-label',
+			_('Downstream') + ' ' + formatBitrate(cur.down) + ', ' + _('Upstream') + ' ' + formatBitrate(cur.up));
+		setAttr(refs.scopeDownArea, 'd', downArea);
+		setAttr(refs.scopeUpArea, 'd', upArea);
+		setAttr(refs.scopeDownLine, 'points', downPts.join(' '));
+		setAttr(refs.scopeUpLine, 'points', upPts.join(' '));
 
-		return svgEl('svg', {
-			'class': 'nnrrwrt-scope-svg',
-			'viewBox': '0 0 ' + w + ' ' + h,
-			'preserveAspectRatio': 'none',
-			'role': 'img',
-			'aria-label': ariaText
-		}, [
-			svgEl('defs', null, [
-				svgEl('linearGradient', { 'id': 'nd-grad-rx', 'x1': '0', 'y1': '0', 'x2': '0', 'y2': '1' }, [
-					svgEl('stop', { 'offset': '0%', 'stop-color': 'var(--nd-rx)', 'stop-opacity': '0.24' }),
-					svgEl('stop', { 'offset': '100%', 'stop-color': 'var(--nd-rx)', 'stop-opacity': '0.0' })
-				]),
-				svgEl('linearGradient', { 'id': 'nd-grad-tx', 'x1': '0', 'y1': '0', 'x2': '0', 'y2': '1' }, [
-					svgEl('stop', { 'offset': '0%', 'stop-color': 'var(--nd-tx)', 'stop-opacity': '0.22' }),
-					svgEl('stop', { 'offset': '100%', 'stop-color': 'var(--nd-tx)', 'stop-opacity': '0.0' })
-				])
-			]),
-			svgEl('line', {
-				'x1': '0', 'y1': (padTop + plotH * 0.25).toFixed(1),
-				'x2': String(w), 'y2': (padTop + plotH * 0.25).toFixed(1),
-				'stroke': 'var(--nd-border)', 'stroke-dasharray': '3 3', 'stroke-width': '1'
-			}),
-			svgEl('line', {
-				'x1': '0', 'y1': (padTop + plotH * 0.5).toFixed(1),
-				'x2': String(w), 'y2': (padTop + plotH * 0.5).toFixed(1),
-				'stroke': 'var(--nd-border)', 'stroke-dasharray': '3 3', 'stroke-width': '1'
-			}),
-			svgEl('line', {
-				'x1': '0', 'y1': (padTop + plotH * 0.75).toFixed(1),
-				'x2': String(w), 'y2': (padTop + plotH * 0.75).toFixed(1),
-				'stroke': 'var(--nd-border)', 'stroke-dasharray': '3 3', 'stroke-width': '1'
-			}),
-			svgEl('path', { 'd': rxArea, 'fill': 'url(#nd-grad-rx)' }),
-			svgEl('path', { 'd': txArea, 'fill': 'url(#nd-grad-tx)' }),
-			svgEl('polyline', {
-				'points': rxPts.join(' '),
-				'fill': 'none',
-				'stroke': 'var(--nd-rx)',
-				'stroke-width': '2',
-				'vector-effect': 'non-scaling-stroke'
-			}),
-			svgEl('polyline', {
-				'points': txPts.join(' '),
-				'fill': 'none',
-				'stroke': 'var(--nd-tx)',
-				'stroke-width': '1.75',
-				'vector-effect': 'non-scaling-stroke'
-			})
-		]);
-	},
-
-	buildTrafficSessionPanel: function() {
-		var st = this._state;
-		var tel = st.latest.telemetry || {};
-		var sessions = st.latest.sessions || {};
-		var ports = (tel.chassis && Array.isArray(tel.chassis.ports)) ? tel.chassis.ports : [];
-		var dev = st.scopeDev || 'pon0';
-		var isOpticalScope = dev === 'pon0';
-		var portObj = ports.find(function(p) { return p.id === dev; }) || {};
-		var curRate = st.portRates[dev] || { rx_bps: 0, tx_bps: 0 };
-
-		var peak = 0;
-		st.history.forEach(function(h) {
-			if (h.rx > peak) peak = h.rx;
-			if (h.tx > peak) peak = h.tx;
-		});
-		var ceiling = computeScopeCeiling(peak);
-
+		/* Session KVs */
 		var wan4 = sessions.wan4;
 		var wan6 = sessions.wan6;
 		var lan = sessions.lan;
@@ -826,90 +1532,33 @@ return view.extend({
 		if (lan && Array.isArray(lan['ipv4-address']) && lan['ipv4-address'][0])
 			lanIp = lan['ipv4-address'][0].address + '/' + lan['ipv4-address'][0].mask;
 
-		var ct = tel.conntrack || {};
+		var ct = fast.conntrack || {};
 		var ctText = (typeof ct.count === 'number' && typeof ct.max === 'number')
 			? (fmtNum(ct.count, 0, 0) + ' / ' + fmtNum(ct.max, 0, 0))
 			: '—';
 
-		return E('section', { 'class': 'nnrrwrt-panel' }, [
-			E('div', { 'class': 'nnrrwrt-panel-head' }, [
-				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('Upstream Throughput & Session')),
-				E('a', {
-					'class': 'nnrrwrt-panel-link',
-					'href': L.url('admin/network/network')
-				}, _('Manage interfaces'))
-			]),
-			E('div', { 'class': 'nnrrwrt-panel-body' }, [
-				E('div', { 'class': 'nnrrwrt-rates-row' }, [
-					E('div', { 'class': 'nnrrwrt-rate-group' }, [
-						E('div', { 'class': 'nnrrwrt-rate-item' }, [
-							E('span', { 'class': 'nnrrwrt-rate-label' }, [
-								E('span', { 'class': 'nnrrwrt-swatch is-rx', 'aria-hidden': 'true' }),
-								isOpticalScope ? _('Downstream') : codeSpan('RX')
-							]),
-							E('span', { 'class': 'nnrrwrt-rate-val' }, formatBitrate(curRate.rx_bps)),
-							E('span', { 'class': 'nnrrwrt-rate-sub' }, _('Total') + ': ' + formatBytes(portObj.rx_bytes))
-						]),
-						E('div', { 'class': 'nnrrwrt-rate-item' }, [
-							E('span', { 'class': 'nnrrwrt-rate-label' }, [
-								E('span', { 'class': 'nnrrwrt-swatch is-tx', 'aria-hidden': 'true' }),
-								isOpticalScope ? _('Upstream') : codeSpan('TX')
-							]),
-							E('span', { 'class': 'nnrrwrt-rate-val' }, formatBitrate(curRate.tx_bps)),
-							E('span', { 'class': 'nnrrwrt-rate-sub' }, _('Total') + ': ' + formatBytes(portObj.tx_bytes))
-						])
-					]),
-					E('span', { 'class': 'nnrrwrt-badge' }, [
-						codeSpan(dev),
-						': ',
-						st.scopeMode || _('Optical uplink')
-					])
-				]),
-				E('div', { 'class': 'nnrrwrt-scope-wrap' }, [
-					E('span', { 'class': 'nnrrwrt-scope-ceil' }, _('Scale') + ': ' + formatBitrate(ceiling)),
-					this.buildThroughputScopeSvg(st.history, ceiling)
-				]),
-				E('div', { 'class': 'nnrrwrt-kv-grid' }, [
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('WAN IPv4')),
-						E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' }, v4Text)
-					]),
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('WAN IPv6 & Prefix')),
-						E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' }, v6Text)
-					]),
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('DNS & Session Uptime')),
-						E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' }, dnsText)
-					]),
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('LAN Gateway & Conntrack')),
-						E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' }, lanIp + ' (' + ctText + ')')
-					])
-				])
-			])
-		]);
+		setText(refs.wan4El, v4Text);
+		setText(refs.wan6El, v6Text);
+		setText(refs.dnsEl, dnsText);
+		setText(refs.lanCtEl, lanIp + ' (' + ctText + ')');
 	},
 
-	buildOpticsPanel: function() {
-		var pon = (this._state.latest.telemetry && this._state.latest.telemetry.pon) || {};
+	updateOpticsPanel: function() {
+		var pon = this._state.pon || {};
+		var refs = this._refs;
+
 		if (!pon.available) {
-			return E('section', { 'class': 'nnrrwrt-panel' }, [
-				E('div', { 'class': 'nnrrwrt-panel-head' }, [
-					E('h3', { 'class': 'nnrrwrt-panel-title' }, _('10G PON Optical Transceiver')),
-					E('a', {
-						'class': 'nnrrwrt-panel-link',
-						'href': L.url('admin/network/pon/config')
-					}, _('Configure PON'))
-				]),
-				E('div', { 'class': 'nnrrwrt-panel-body' }, [
-					E('div', { 'class': 'nnrrwrt-empty-state' }, [
-						E('strong', {}, _('PON telemetry is not active')),
-						E('span', {}, _('Check fiber insertion on the SC/APC port or verify the line mode in PON configuration.'))
-					])
-				])
-			]);
+			setAttr(refs.opticsLinkEl, 'href', L.url('admin/network/pon/config'));
+			setText(refs.opticsLinkEl, _('Configure PON'));
+			setHidden(refs.opticsEmptyEl, false);
+			setHidden(refs.opticsLiveEl, true);
+			return;
 		}
+
+		setAttr(refs.opticsLinkEl, 'href', L.url('admin/network/pon/status'));
+		setText(refs.opticsLinkEl, _('PON diagnostics'));
+		setHidden(refs.opticsEmptyEl, true);
+		setHidden(refs.opticsLiveEl, false);
 
 		var judge = rxOpticalJudge(pon);
 		var stateBadge = ponStateSummary(pon);
@@ -925,8 +1574,9 @@ return view.extend({
 
 		var minDbm = -32;
 		var maxDbm = -4;
+		var hasRx = typeof pon.rx_power_dbm === 'number';
 		var markerPct = 0;
-		if (typeof pon.rx_power_dbm === 'number') {
+		if (hasRx) {
 			markerPct = ((pon.rx_power_dbm - minDbm) / (maxDbm - minDbm)) * 100;
 			markerPct = Math.min(99, Math.max(1, markerPct));
 		}
@@ -958,92 +1608,61 @@ return view.extend({
 		if (typeof pon.voltage_v === 'number')
 			biasSub.push(fmtNum(pon.voltage_v, 2, 2) + NBSP + 'V');
 
-		return E('section', { 'class': 'nnrrwrt-panel' }, [
-			E('div', { 'class': 'nnrrwrt-panel-head' }, [
-				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('10G PON Optical Transceiver')),
-				E('a', {
-					'class': 'nnrrwrt-panel-link',
-					'href': L.url('admin/network/pon/status')
-				}, _('PON diagnostics'))
-			]),
-			E('div', { 'class': 'nnrrwrt-panel-body' }, [
-				E('div', { 'class': 'nnrrwrt-optics-metrics' }, [
-					E('div', { 'class': 'nnrrwrt-optic-stat' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('Rx Optical Power')),
-						E('span', { 'class': 'nnrrwrt-optic-num is-' + judge.tone }, rxStr)
-					]),
-					E('div', { 'class': 'nnrrwrt-optic-stat' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('Tx Optical Power')),
-						E('span', { 'class': 'nnrrwrt-optic-num' }, txStr)
-					]),
-					E('div', { 'class': 'nnrrwrt-optic-stat' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('BOSA Laser')),
-						E('span', { 'class': 'nnrrwrt-optic-num' }, tempStr),
-						biasSub.length > 0 ? E('span', { 'class': 'nnrrwrt-rate-sub' }, biasSub.join(' / ')) : null
-					])
-				]),
-				E('div', { 'class': 'nnrrwrt-window-meter' }, [
-					E('div', {
-						'style': 'display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap'
-					}, [
-						E('span', { 'class': 'nnrrwrt-rate-sub' }, judge.note),
-						E('span', { 'class': 'nnrrwrt-badge is-' + stateBadge.tone }, stateBadge.text)
-					]),
-					E('div', { 'class': 'nnrrwrt-window-track', 'aria-hidden': 'true' }, [
-						typeof pon.rx_power_dbm === 'number' ? E('span', {
-							'class': 'nnrrwrt-window-marker',
-							'style': 'left:' + markerPct.toFixed(1) + '%'
-						}) : null
-					]),
-					E('div', { 'class': 'nnrrwrt-window-scale', 'aria-hidden': 'true' }, [
-						E('span', {}, '-32' + NBSP + 'dBm'),
-						E('span', {}, '-27' + NBSP + 'dBm'),
-						E('span', {}, '-8' + NBSP + 'dBm'),
-						E('span', {}, '-4' + NBSP + 'dBm')
-					])
-				]),
-				E('div', { 'class': 'nnrrwrt-kv-grid' }, [
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('Mode & Registration')),
-						E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' }, modeText)
-					]),
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('OMCI / OAM Auth')),
-						E('span', { 'class': 'nnrrwrt-kv-val' }, String(authText))
-					]),
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('OLT Peer & Sync')),
-						E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' }, oltText)
-					]),
-					E('div', { 'class': 'nnrrwrt-kv' }, [
-						E('span', { 'class': 'nnrrwrt-kv-label' }, _('Service VLANs')),
-						E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' }, vlanText)
-					])
-				])
-			])
-		]);
+		setClass(refs.rxValEl, 'nnrrwrt-optic-num is-' + judge.tone);
+		setText(refs.rxValEl, rxStr);
+		setText(refs.txValEl, txStr);
+		setText(refs.bosaTempEl, tempStr);
+		setHidden(refs.bosaSubEl, biasSub.length === 0);
+		if (biasSub.length > 0)
+			setText(refs.bosaSubEl, biasSub.join(' / '));
+
+		setText(refs.opticJudgeEl, judge.note);
+		setClass(refs.opticStateEl, 'nnrrwrt-badge is-' + stateBadge.tone);
+		setText(refs.opticStateEl, stateBadge.text);
+		setHidden(refs.opticMarkerEl, !hasRx);
+		if (hasRx)
+			refs.opticMarkerEl.style.left = markerPct.toFixed(1) + '%';
+
+		setText(refs.opticModeEl, modeText);
+		setText(refs.opticAuthEl, String(authText));
+		setText(refs.opticOltEl, oltText);
+		setText(refs.opticVlanEl, vlanText);
 	},
 
-	buildSiliconPanel: function() {
+	updateSiliconPanel: function() {
 		var st = this._state;
-		var sysinfo = st.latest.sysinfo || {};
-		var tel = st.latest.telemetry || {};
-		var accel = tel.accel || {};
-		var ppe = accel.ppe || {};
+		var refs = this._refs;
+		var sysinfo = st.sysinfo || {};
+		var staticData = st.staticData || {};
+		var fast = st.fast || {};
+		var accel = staticData.accel || {};
+		var ppe = fast.ppe || {};
 		var mem = sysinfo.memory || {};
-		var storage = tel.storage || {};
-		var ubi = tel.ubi || {};
+		var storage = staticData.storage || {};
+		var ubi = staticData.ubi || {};
 
-		var ppeHeadline = ppe.available
+		var ppeSummaryActive = ppe.summary_available === true || ppe.available === true;
+		var ppeHeadline = ppeSummaryActive
 			? (fmtNum(ppe.bind || 0, 0, 0) + ' ' + _('bound') + ' / ' + fmtNum(ppe.total || 0, 0, 0) + ' ' + _('entries'))
 			: (accel.hw_offload ? _('PPE flow offload enabled') : _('Software forwarding'));
 
-		var ppeBreakdown = ppe.available
+		var ppeBreakdown = ppeSummaryActive
 			? ('IPv4 ' + fmtNum(ppe.ipv4 || 0, 0, 0) + ', IPv6 ' + fmtNum(ppe.ipv6 || 0, 0, 0) + ', L2B ' + fmtNum(ppe.l2b || 0, 0, 0))
 			: _('Flow table stats inactive');
 
+		setText(refs.ppeHeadlineEl, ppeHeadline);
+		setText(refs.ppeBreakdownEl, ppeBreakdown);
+
+		setClass(refs.chipOffloadEl, 'nnrrwrt-chip' + (accel.hw_offload ? ' is-active' : ''));
+		setText(refs.chipOffloadEl, accel.hw_offload
+			? _('PPE HW Offload')
+			: (accel.sw_offload ? _('SW Flow Offload') : _('Offload disabled')));
+		setHidden(refs.chipFullconeEl, !accel.fullcone);
+		setHidden(refs.chipSteeringEl, !accel.packet_steering);
+		setHidden(refs.chipEip93El, !accel.eip93);
+
 		var cpuPct = st.cpuUsage.total;
-		var cpuFreq = tel.cpu_freq || null;
+		var cpuFreq = fast.cpu_freq || null;
 		var loadArr = Array.isArray(sysinfo.load) ? sysinfo.load : [];
 		var loadStr = loadArr.length >= 3
 			? loadArr.slice(0, 3).map(function(v) { return (Number(v) / 65536).toFixed(2); }).join(', ')
@@ -1061,6 +1680,31 @@ return view.extend({
 		var cpuValText = freqPrefix + (cpuPct !== null ? (fmtNum(cpuPct, 0, 0) + '% / ') : '') + _('Load') + ' ' + loadStr;
 		var cpuScale = cpuPct !== null ? (cpuPct / 100) : 0;
 
+		setText(refs.cpuValEl, cpuValText);
+		setClass(refs.cpuFillEl, 'nnrrwrt-bar-fill' + (cpuScale > 0.85 ? ' is-crit' : (cpuScale > 0.65 ? ' is-warn' : '')));
+		refs.cpuFillEl.style.setProperty('--nd-scale', cpuScale.toFixed(3));
+
+		var cores = st.cpuUsage.cores || [];
+		setHidden(refs.coresRowEl, cores.length === 0);
+		if (cores.length > 0) {
+			if (cores.length !== refs.coreCount) {
+				refs.coreCount = cores.length;
+				refs.coreValEls = [];
+				var cells = cores.map(function(c) {
+					var valEl = E('strong');
+					refs.coreValEls.push(valEl);
+					return E('span', { 'class': 'nnrrwrt-core-cell', 'translate': 'no' }, [
+						E('span', {}, c.label),
+						valEl
+					]);
+				});
+				dom.content(refs.coresRowEl, cells);
+			}
+			cores.forEach(function(c, idx) {
+				setText(refs.coreValEls[idx], fmtNum(c.pct, 0, 0) + '%');
+			});
+		}
+
 		var memTotal = Number(mem.total) || 0;
 		var memAvail = Number(mem.available) || ((Number(mem.free) || 0) + (Number(mem.buffered) || 0) + (Number(mem.cached) || 0));
 		var memUsed = Math.max(0, memTotal - memAvail);
@@ -1068,99 +1712,30 @@ return view.extend({
 		var memUsedScale = memTotal > 0 ? Math.min(1, memUsed / memTotal) : 0;
 		var memPlusCacheScale = memTotal > 0 ? Math.min(1, (memUsed + memCache) / memTotal) : 0;
 
+		setText(refs.memValEl,
+			formatBytes(memUsed) + ' / ' + formatBytes(memTotal) +
+			' (' + fmtNum(memUsedScale * 100, 0, 0) + '%)');
+		refs.memCacheFillEl.style.setProperty('--nd-scale', memPlusCacheScale.toFixed(3));
+		refs.memUsedFillEl.style.setProperty('--nd-scale', memUsedScale.toFixed(3));
+
 		var stTotal = Number(storage.total_bytes) || 0;
 		var stUsed = Number(storage.used_bytes) || 0;
 		var stScale = stTotal > 0 ? Math.min(1, stUsed / stTotal) : 0;
-		var ubiNote = ubi.present
-			? (ubi.healthy ? _('UBI bosa/ri/fip verified') : (_('Check UBI: ') + (ubi.missing || []).join(', ')))
-			: '';
+		var ubiSummary = formatUbiSummary(ubi);
 
-		return E('section', { 'class': 'nnrrwrt-panel' }, [
-			E('div', { 'class': 'nnrrwrt-panel-head' }, [
-				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('AN7581 Silicon & Hardware Offload')),
-				E('a', {
-					'class': 'nnrrwrt-panel-link',
-					'href': L.url('admin/network/pon/hardware')
-				}, _('Calibration & UBI backup'))
-			]),
-			E('div', { 'class': 'nnrrwrt-panel-body' }, [
-				E('div', { 'class': 'nnrrwrt-ppe-box' }, [
-					E('div', { 'class': 'nnrrwrt-ppe-top' }, [
-						E('span', { 'class': 'nnrrwrt-ppe-count' }, ppeHeadline),
-						E('span', { 'class': 'nnrrwrt-rate-sub', 'translate': 'no' }, ppeBreakdown)
-					]),
-					E('div', { 'class': 'nnrrwrt-chip-row' }, [
-						E('span', {
-							'class': 'nnrrwrt-chip' + (accel.hw_offload ? ' is-active' : '')
-						}, accel.hw_offload ? _('PPE HW Offload') : (accel.sw_offload ? _('SW Flow Offload') : _('Offload disabled'))),
-						accel.fullcone ? E('span', { 'class': 'nnrrwrt-chip is-active' }, 'FullCone NAT') : null,
-						accel.packet_steering ? E('span', { 'class': 'nnrrwrt-chip is-active' }, _('Packet Steering')) : null,
-						accel.eip93 ? E('span', { 'class': 'nnrrwrt-chip is-active', 'translate': 'no' }, 'EIP-93 Crypto') : null
-					])
-				]),
-				E('div', { 'class': 'nnrrwrt-meter-list' }, [
-					E('div', { 'class': 'nnrrwrt-meter' }, [
-						E('div', { 'class': 'nnrrwrt-meter-head' }, [
-							E('span', { 'class': 'nnrrwrt-meter-title' }, _('CPU Utilization')),
-							E('span', { 'class': 'nnrrwrt-meter-val' }, cpuValText)
-						]),
-						E('div', { 'class': 'nnrrwrt-bar-track', 'aria-hidden': 'true' }, [
-							E('div', {
-								'class': 'nnrrwrt-bar-fill' + (cpuScale > 0.85 ? ' is-crit' : (cpuScale > 0.65 ? ' is-warn' : '')),
-								'style': '--nd-scale:' + cpuScale.toFixed(3)
-							})
-						]),
-						st.cpuUsage.cores.length > 0 ? E('div', { 'class': 'nnrrwrt-cores-row' },
-							st.cpuUsage.cores.map(function(c) {
-								return E('span', { 'class': 'nnrrwrt-core-cell', 'translate': 'no' }, [
-									E('span', {}, c.label),
-									E('strong', {}, fmtNum(c.pct, 0, 0) + '%')
-								]);
-							})
-						) : null
-					]),
-					E('div', { 'class': 'nnrrwrt-meter' }, [
-						E('div', { 'class': 'nnrrwrt-meter-head' }, [
-							E('span', { 'class': 'nnrrwrt-meter-title' }, _('Memory')),
-							E('span', { 'class': 'nnrrwrt-meter-val' },
-								formatBytes(memUsed) + ' / ' + formatBytes(memTotal) +
-								' (' + fmtNum(memUsedScale * 100, 0, 0) + '%)')
-						]),
-						E('div', { 'class': 'nnrrwrt-bar-track', 'aria-hidden': 'true' }, [
-							E('div', {
-								'class': 'nnrrwrt-bar-fill is-secondary',
-								'style': '--nd-scale:' + memPlusCacheScale.toFixed(3)
-							}),
-							E('div', {
-								'class': 'nnrrwrt-bar-fill',
-								'style': '--nd-scale:' + memUsedScale.toFixed(3)
-							})
-						])
-					]),
-					E('div', { 'class': 'nnrrwrt-meter' }, [
-						E('div', { 'class': 'nnrrwrt-meter-head' }, [
-							E('span', { 'class': 'nnrrwrt-meter-title' },
-								_('Storage') + (storage.mount ? ' (' + storage.mount + ')' : '')),
-							E('span', { 'class': 'nnrrwrt-meter-val' },
-								(stTotal > 0 ? (formatBytes(stUsed) + ' / ' + formatBytes(stTotal)) : '—') +
-								(ubiNote ? (' (' + ubiNote + ')') : ''))
-						]),
-						E('div', { 'class': 'nnrrwrt-bar-track', 'aria-hidden': 'true' }, [
-							E('div', {
-								'class': 'nnrrwrt-bar-fill ' + (ubi.present && !ubi.healthy ? 'is-crit' : 'is-teal'),
-								'style': '--nd-scale:' + stScale.toFixed(3)
-							})
-						])
-					])
-				])
-			])
-		]);
+		setText(refs.storageTitleEl, _('Storage') + (storage.mount ? ' (' + storage.mount + ')' : ''));
+		setText(refs.storageValEl,
+			(stTotal > 0 ? (formatBytes(stUsed) + ' / ' + formatBytes(stTotal)) : '—') +
+			(ubiSummary.note ? (' (' + ubiSummary.note + ')') : ''));
+		setAttr(refs.storageValEl, 'title', ubiSummary.tooltip || null);
+		setClass(refs.storageFillEl, 'nnrrwrt-bar-fill ' + (ubiSummary.unhealthy ? 'is-crit' : 'is-teal'));
+		refs.storageFillEl.style.setProperty('--nd-scale', stScale.toFixed(3));
 	},
 
-	buildServicesPanel: function() {
-		var services = (this._state.latest.telemetry && Array.isArray(this._state.latest.telemetry.services))
-			? this._state.latest.telemetry.services
-			: [];
+	updateServicesPanel: function() {
+		var st = this._state;
+		var refs = this._refs;
+		var services = resolveServices(st.fast && st.fast.services, st.serviceList);
 
 		var activeCount = 0;
 		var standbyCount = 0;
@@ -1171,8 +1746,45 @@ return view.extend({
 				standbyCount++;
 		});
 
-		var svcCards = services.map(function(svc) {
-				var stateLabel = _('Standby');
+		setText(refs.svcSummaryEl,
+			fmtNum(activeCount, 0, 0) + ' ' + _('active') + ', ' +
+			fmtNum(standbyCount, 0, 0) + ' ' + _('on standby'));
+
+		var svcKey = services.map(function(s) { return s.id + ':' + (s.path || ''); }).join('|');
+		if (svcKey !== refs.svcKey) {
+			refs.svcKey = svcKey;
+			refs.svcNodes = {};
+			var cards = services.map(function(svc) {
+				var displayName = svc.id === 'leds' ? _('LED Configuration') : svc.name;
+				if (svc.id === 'cpufreq')
+					displayName = _('CPU Scaling');
+
+				var dotEl = E('span', { 'class': 'nnrrwrt-svc-dot', 'aria-hidden': 'true' });
+				var stateEl = E('span', { 'class': 'nnrrwrt-svc-state' });
+				var card = E('a', {
+					'class': 'nnrrwrt-svc-item',
+					'href': L.url(svc.path || 'admin/system/startup')
+				}, [
+					E('span', { 'class': 'nnrrwrt-svc-left' }, [
+						dotEl,
+						E('span', {
+							'class': 'nnrrwrt-svc-name',
+							'translate': (svc.id === 'leds' || svc.id === 'cpufreq') ? null : 'no'
+						}, displayName)
+					]),
+					stateEl
+				]);
+				refs.svcNodes[svc.id] = { dotEl: dotEl, stateEl: stateEl };
+				return card;
+			});
+			dom.content(refs.svcGridEl, cards);
+		}
+
+		services.forEach(function(svc) {
+			var node = refs.svcNodes[svc.id];
+			if (!node)
+				return;
+			var stateLabel = _('Standby');
 			if (svc.state === 'running')
 				stateLabel = _('Running');
 			else if (svc.state === 'active')
@@ -1180,105 +1792,70 @@ return view.extend({
 			else if (svc.state === 'stopped')
 				stateLabel = _('Stopped');
 
-			var displayName = svc.id === 'leds' ? _('LED Configuration') : svc.name;
-			if (svc.id === 'cpufreq')
-				displayName = _('CPU Scaling');
-
-			return E('a', {
-				'class': 'nnrrwrt-svc-item',
-				'href': L.url(svc.path || 'admin/system/startup')
-			}, [
-				E('span', { 'class': 'nnrrwrt-svc-left' }, [
-					E('span', {
-						'class': 'nnrrwrt-svc-dot is-' + (svc.state || 'standby'),
-						'aria-hidden': 'true'
-					}),
-					E('span', {
-						'class': 'nnrrwrt-svc-name',
-						'translate': (svc.id === 'leds' || svc.id === 'cpufreq') ? null : 'no'
-					}, displayName)
-				]),
-				E('span', {
-					'class': 'nnrrwrt-svc-state is-' + (svc.state || 'standby')
-				}, stateLabel)
-			]);
+			setClass(node.dotEl, 'nnrrwrt-svc-dot is-' + (svc.state || 'standby'));
+			setClass(node.stateEl, 'nnrrwrt-svc-state is-' + (svc.state || 'standby'));
+			setText(node.stateEl, stateLabel);
 		});
-
-		return E('section', { 'class': 'nnrrwrt-panel' }, [
-			E('div', { 'class': 'nnrrwrt-panel-head' }, [
-				E('h3', { 'class': 'nnrrwrt-panel-title' }, _('Service Runtime & Navigation')),
-				E('a', {
-					'class': 'nnrrwrt-panel-link',
-					'href': L.url('admin/system/startup')
-				}, _('Manage startup'))
-			]),
-			E('div', { 'class': 'nnrrwrt-panel-body' }, [
-				E('div', { 'class': 'nnrrwrt-rate-sub' },
-					fmtNum(activeCount, 0, 0) + ' ' + _('active') + ', ' +
-						fmtNum(standbyCount, 0, 0) + ' ' + _('on standby')),
-				E('div', { 'class': 'nnrrwrt-svc-grid' }, svcCards),
-				E('div', { 'class': 'nnrrwrt-svc-note' },
-						_('Optional services such as Tailscale and DDNS stay stopped until configured and enabled.'))
-			])
-		]);
 	},
 
-	buildTree: function() {
-		var st = this._state;
-		return [
-			st.lastError ? E('div', {
-				'class': 'nnrrwrt-live-status',
-				'aria-live': 'polite'
-			}, st.lastError) : null,
-			this.buildChassisSection(),
-			E('div', { 'class': 'nnrrwrt-band nnrrwrt-band-top' }, [
-				this.buildTrafficSessionPanel(),
-				this.buildOpticsPanel()
-			]),
-			E('div', { 'class': 'nnrrwrt-band nnrrwrt-band-bottom' }, [
-				this.buildSiliconPanel(),
-				this.buildServicesPanel()
-			])
-		];
-	},
-
-	refreshDom: function() {
-		if (!this._root)
+	updateDom: function() {
+		if (!this._refs)
 			return;
-		dom.content(this._root, this.buildTree());
+		var st = this._state;
+		setHidden(this._refs.errorBanner, !st.lastError);
+		if (st.lastError)
+			setText(this._refs.errorBanner, st.lastError);
+
+		this.updateChassis();
+		this.updateTrafficPanel();
+		this.updateOpticsPanel();
+		this.updateSiliconPanel();
+		this.updateServicesPanel();
 	},
 
 	render: function(initialBundle) {
 		var self = this;
-		this.ingestSample(initialBundle);
+		this.ingestInitial(initialBundle);
 
-		var root = E('div', { 'class': 'nnrrwrt-dash' }, this.buildTree());
+		var root = this.createShell();
 		this._root = root;
+		this.updateDom();
 
 		window.setTimeout(function() {
 			if (!document.body.contains(root) || self._state.paused)
 				return;
-			self.fetchBundle().then(function(b) {
+			self.fetchFastBundle().then(function(res) {
 				if (!document.body.contains(root) || self._state.paused)
 					return;
 				self._state.lastError = null;
-				self.ingestSample(b);
-				self.refreshDom();
+				if (self.ingestFast(res[0], res[1], res[2]))
+					self.updateDom();
 			}).catch(function() {});
 		}, 450);
 
 		poll.add(function() {
 			if (self._state.paused)
 				return Promise.resolve();
-			return self.fetchBundle().then(function(b) {
+			return self.fetchFastBundle().then(function(res) {
+				if (self._state.paused)
+					return;
 				self._state.lastError = null;
-				self.ingestSample(b);
-				self.refreshDom();
+				if (self.ingestFast(res[0], res[1], res[2]))
+					self.updateDom();
 			}).catch(function() {
 				self._state.lastError = _('Telemetry refresh failed; retrying automatically…');
-				self.refreshDom();
+				self.updateDom();
 			});
 		}, 2);
+
+		poll.add(function() {
+			if (self._state.paused)
+				return Promise.resolve();
+			return self.fetchSlowBundle().then(function(applied) {
+				if (applied && !self._state.paused)
+					self.updateDom();
+			}).catch(function() {});
+		}, 8);
 
 		return root;
 	}

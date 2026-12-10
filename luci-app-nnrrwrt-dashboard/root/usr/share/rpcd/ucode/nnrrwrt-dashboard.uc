@@ -3,20 +3,8 @@
 
 'use strict';
 
-import { access, glob, lsdir, open, popen, readfile, stat, statvfs } from 'fs';
+import { access, glob, lsdir, open, readfile, stat, statvfs } from 'fs';
 import { cursor } from 'uci';
-import { connect as ubus_connect } from 'ubus';
-
-const SLOW_CACHE_MS = 8000;
-let slow_cache = {
-	ts_ms: -SLOW_CACHE_MS,
-	storage: null,
-	ubi: null,
-	usb: [],
-	pon: { available: false },
-	accel: null,
-	services: []
-};
 
 function readTrim(path) {
 	let content = readfile(path);
@@ -35,21 +23,6 @@ function readNumber(path) {
 
 function safeToken(val) {
 	return (type(val) == 'string' && match(val, /^[A-Za-z0-9_.-]+$/)) ? val : null;
-}
-
-function execJson(cmd) {
-	let p = popen(cmd + ' 2>/dev/null', 'r');
-	if (!p)
-		return null;
-	let out = p.read('all');
-	let rc = p.close();
-	if (rc != 0 || !out)
-		return null;
-	try {
-		return json(out);
-	} catch (e) {
-		return null;
-	}
 }
 
 function initEnabled(name) {
@@ -127,14 +100,120 @@ function readStorage() {
 	return null;
 }
 
-function readUbiHealth() {
+function readBoardPonLayout() {
+	let raw = readfile('/etc/board.json');
+	let ubi_targets = [];
+	let mtd_targets = [];
+	let ubi_parent = null;
+
+	if (raw) {
+		try {
+			let data = json(raw);
+			let pon_data = (type(data) == 'object' && type(data.pon_data) == 'object')
+				? data.pon_data : null;
+			if (pon_data) {
+				for (let name in keys(pon_data)) {
+					let entry = pon_data[name];
+					if (type(entry) != 'object')
+						continue;
+					if (entry.type == 'ubi') {
+						push(ubi_targets, name);
+						if (!ubi_parent && type(entry.parent) == 'string' && length(entry.parent))
+							ubi_parent = entry.parent;
+					} else if (entry.type == 'mtd') {
+						push(mtd_targets, name);
+					}
+				}
+			}
+		} catch (e) {}
+	}
+
+	return {
+		ubi_targets,
+		mtd_targets,
+		ubi_parent
+	};
+}
+
+function findUbiDev(parentName) {
 	let entries = lsdir('/sys/class/ubi');
 	if (!entries)
-		return { present: false, healthy: false, volumes: {}, missing: [] };
+		return null;
+
+	let fallback = null;
+	for (let entry in sort(entries)) {
+		if (!match(entry, /^ubi[0-9]+$/))
+			continue;
+		if (!fallback)
+			fallback = entry;
+		if (!parentName)
+			return entry;
+		let mtdNum = readNumber('/sys/class/ubi/' + entry + '/mtd_num');
+		if (mtdNum != null) {
+			let mtdName = readTrim('/sys/class/mtd/mtd' + mtdNum + '/name');
+			if (mtdName == parentName)
+				return entry;
+		}
+	}
+	return parentName ? null : fallback;
+}
+
+function readUbiHealth() {
+	let layout = readBoardPonLayout();
+	let has_ubi_targets = length(layout.ubi_targets) > 0;
+	let has_mtd_targets = length(layout.mtd_targets) > 0;
+	let parent = has_ubi_targets ? (layout.ubi_parent || 'ubi') : (has_mtd_targets ? null : 'ubi');
+	let ubidev = parent ? findUbiDev(parent) : null;
+	let ubi_required = has_ubi_targets || (!has_mtd_targets && ubidev != null);
+
+	if (!ubi_required) {
+		return {
+			present: false,
+			required: false,
+			healthy: true,
+			device: null,
+			bad_peb_count: null,
+			max_ec: null,
+			avail_eraseblocks: null,
+			total_eraseblocks: null,
+			expected: [],
+			volumes: {},
+			missing: []
+		};
+	}
+
+	let entries = lsdir('/sys/class/ubi');
+	if (!entries || !ubidev) {
+		let expected = [...layout.ubi_targets];
+		for (let b in ['fip', 'ubootenv', 'ubootenv2']) {
+			if (!(b in expected))
+				push(expected, b);
+		}
+		return {
+			present: false,
+			required: true,
+			healthy: false,
+			device: null,
+			bad_peb_count: null,
+			max_ec: null,
+			avail_eraseblocks: null,
+			total_eraseblocks: null,
+			expected,
+			volumes: {},
+			missing: expected
+		};
+	}
+
+	let dev_base = '/sys/class/ubi/' + ubidev;
+	let bad_peb_count = readNumber(dev_base + '/bad_peb_count');
+	let max_ec = readNumber(dev_base + '/max_ec');
+	let avail_eraseblocks = readNumber(dev_base + '/avail_eraseblocks');
+	let total_eraseblocks = readNumber(dev_base + '/total_eraseblocks');
 
 	let volumes = {};
+	let vol_prefix = ubidev + '_';
 	for (let entry in entries) {
-		if (!match(entry, /^ubi[0-9]+_[0-9]+$/))
+		if (index(entry, vol_prefix) != 0)
 			continue;
 		let base = '/sys/class/ubi/' + entry;
 		let vname = readTrim(base + '/name');
@@ -152,20 +231,141 @@ function readUbiHealth() {
 		};
 	}
 
-	let critical = ['bosa', 'ri', 'fip', 'ubootenv', 'ubootenv2'];
+	let expected = [...layout.ubi_targets];
+	for (let b in ['fip', 'ubootenv', 'ubootenv2']) {
+		if (!(b in expected))
+			push(expected, b);
+	}
+
 	let missing = [];
-	for (let req in critical) {
+	for (let req in expected) {
 		let v = volumes[req];
-		if (!v || v.corrupted || (req == 'fip' && v.data_bytes <= 0 && v.reserved_bytes <= 0))
+		if (!v || v.corrupted || v.data_bytes <= 0 || v.reserved_bytes <= 0)
 			push(missing, req);
 	}
 
 	return {
 		present: length(keys(volumes)) > 0,
+		required: true,
 		healthy: length(keys(volumes)) > 0 && length(missing) == 0,
+		device: ubidev,
+		bad_peb_count,
+		max_ec,
+		avail_eraseblocks,
+		total_eraseblocks,
+		expected,
 		volumes,
 		missing
 	};
+}
+
+function readPonConfig(uci_ctx) {
+	if (!access('/etc/config/pon', 'r'))
+		return { configured: false };
+
+	uci_ctx.load('pon');
+	let xpon_sec = null;
+	let omci_sec = null;
+	let oam_sec = null;
+
+	uci_ctx.foreach('pon', 'xpon', function(s) {
+		if (!xpon_sec)
+			xpon_sec = s;
+	});
+	if (!xpon_sec)
+		return { configured: false };
+
+	let section_name = xpon_sec['.name'];
+	let device = safeToken(xpon_sec.device || 'pon0');
+	let mode_configured = xpon_sec.mode || '';
+
+	uci_ctx.foreach('pon', 'omci', function(s) {
+		if (!omci_sec && (!s.line || s.line == section_name))
+			omci_sec = s;
+	});
+	uci_ctx.foreach('pon', 'oam', function(s) {
+		if (!oam_sec && (!s.line || s.line == section_name))
+			oam_sec = s;
+	});
+
+	return {
+		configured: true,
+		line: safeToken(section_name),
+		device,
+		mode_configured,
+		has_omci: omci_sec != null,
+		has_oam: oam_sec != null,
+		has_ponctl: !!access('/usr/sbin/ponctl', 'x'),
+		has_pondctl: !!access('/usr/bin/pondctl', 'x')
+	};
+}
+
+function readAccelStatic(uci_ctx) {
+	let sw_offload = false;
+	let hw_offload = false;
+	let fullcone = 0;
+	if (access('/etc/config/firewall', 'r')) {
+		uci_ctx.load('firewall');
+		uci_ctx.foreach('firewall', 'defaults', function(s) {
+			sw_offload = (s.flow_offloading == '1');
+			hw_offload = sw_offload && (s.flow_offloading_hw == '1');
+			fullcone = +(s.fullcone || 0);
+		});
+	}
+
+	let packet_steering = 0;
+	if (access('/etc/config/network', 'r')) {
+		uci_ctx.load('network');
+		uci_ctx.foreach('network', 'globals', function(s) {
+			packet_steering = +(s.packet_steering || 0);
+		});
+	}
+
+	let crypto_raw = readfile('/proc/crypto') || '';
+	let eip93 = index(crypto_raw, 'eip93') >= 0;
+	let devcrypto = stat('/dev/crypto') != null;
+
+	return {
+		sw_offload,
+		hw_offload,
+		fullcone,
+		packet_steering,
+		eip93,
+		devcrypto
+	};
+}
+
+function readPpe() {
+	let ppe = {
+		available: false,
+		summary_available: false,
+		config_available: stat('/sys/kernel/debug/ppe/config') != null,
+		total: 0,
+		bind: 0,
+		unbind: 0,
+		fin: 0,
+		ipv4: 0,
+		ipv6: 0,
+		l2b: 0,
+		bind_rate: readTrim('/sys/kernel/debug/ppe/bind_rate')
+	};
+
+	let summary_raw = readTrim('/sys/kernel/debug/ppe/summary');
+	if (summary_raw != null) {
+		ppe.available = true;
+		ppe.summary_available = true;
+		for (let tok in split(summary_raw, /\s+/)) {
+			let kv = split(tok, '=', 2);
+			if (length(kv) != 2)
+				continue;
+			let k = kv[0];
+			let v = +kv[1];
+			if (v == v && k in ['total', 'bind', 'unbind', 'fin', 'l2b', 'ipv4', 'ipv6'])
+				ppe[k] = v;
+		}
+	}
+
+	return ppe;
 }
 
 function readPort(spec) {
@@ -231,11 +431,9 @@ function readActiveTrigger(path) {
 	return m ? m[1] : raw;
 }
 
-function evalLedState(base, trigger, brightness, pon) {
+function evalSysfsLedState(base, trigger, brightness) {
 	let lit = brightness > 0;
 	let blinking = false;
-	let pon_dev = (pon && pon.available && pon.device) ? pon.device : null;
-	let pon_running = pon_dev && pon.lifecycle != 'stopped';
 
 	if (trigger == 'timer') {
 		let delay_on = readNumber(base + '/delay_on') ?? 0;
@@ -244,22 +442,6 @@ function evalLedState(base, trigger, brightness, pon) {
 			lit = true;
 			blinking = true;
 		}
-	} else if (pon_running && trigger == (pon_dev + '-los')) {
-		if (!pon.optical_signal) {
-			lit = true;
-			blinking = true;
-		} else {
-			lit = false;
-		}
-	} else if (pon_running && trigger == (pon_dev + '-registration')) {
-		if (pon.optical_signal) {
-			lit = true;
-			blinking = pon.is_epon ? (pon.mpcp_state != 'registered') : (pon.onu_state != 'O5');
-		} else {
-			lit = false;
-		}
-	} else if (pon_running && trigger == (pon_dev + '-online')) {
-		lit = pon.optical_signal && pon.service_ready;
 	} else if (!lit && trigger == 'netdev' && (readNumber(base + '/offloaded') ?? 0) == 1) {
 		let dev = safeToken(readTrim(base + '/device_name'));
 		if (dev && (readNumber('/sys/class/net/' + dev + '/carrier') ?? 0) == 1) {
@@ -276,7 +458,7 @@ function evalLedState(base, trigger, brightness, pon) {
 	return { lit, blinking };
 }
 
-function readLeds(pon) {
+function readLeds() {
 	let dir = lsdir('/sys/class/leds');
 	if (!dir)
 		return [];
@@ -305,7 +487,7 @@ function readLeds(pon) {
 		let brightness = readNumber(base + '/brightness') ?? 0;
 		let max_b = readNumber(base + '/max_brightness') ?? 255;
 		let trigger = readActiveTrigger(base + '/trigger');
-		let st = evalLedState(base, trigger, brightness, pon);
+		let st = evalSysfsLedState(base, trigger, brightness);
 		push(out, {
 			sysfs: item.sysfs,
 			label: item.label,
@@ -325,7 +507,7 @@ function readLeds(pon) {
 		let brightness = readNumber(base + '/brightness') ?? 0;
 		let max_b = readNumber(base + '/max_brightness') ?? 255;
 		let trigger = readActiveTrigger(base + '/trigger');
-		let st = evalLedState(base, trigger, brightness, pon);
+		let st = evalSysfsLedState(base, trigger, brightness);
 		let color = index(name, 'red') >= 0 ? 'red' : (index(name, 'yellow') >= 0 || index(name, 'amber') >= 0 ? 'amber' : 'green');
 		push(out, {
 			sysfs: name,
@@ -342,198 +524,15 @@ function readLeds(pon) {
 	return out;
 }
 
-function readPonStatus(uci_ctx) {
-	let result = { available: false };
-	if (!access('/etc/config/pon', 'r'))
-		return result;
-
-	uci_ctx.load('pon');
-	let xpon_sec = null;
-	let omci_sec = null;
-	let oam_sec = null;
-
-	uci_ctx.foreach('pon', 'xpon', function(s) {
-		if (!xpon_sec)
-			xpon_sec = s;
-	});
-	if (!xpon_sec)
-		return result;
-
-	let section_name = xpon_sec['.name'];
-	let device = safeToken(xpon_sec.device || 'pon0');
-	let cfg_mode = xpon_sec.mode || '';
-
-	uci_ctx.foreach('pon', 'omci', function(s) {
-		if (!omci_sec && (!s.line || s.line == section_name))
-			omci_sec = s;
-	});
-	uci_ctx.foreach('pon', 'oam', function(s) {
-		if (!oam_sec && (!s.line || s.line == section_name))
-			oam_sec = s;
-	});
-
-	if (!device || !access('/usr/sbin/ponctl', 'x'))
-		return { available: false, device, mode_configured: cfg_mode };
-
-	let snap = execJson('/usr/sbin/ponctl --device ' + device + ' status --json');
-	if (!snap || snap.schema_version != 1 || !snap.line)
-		return { available: false, device, mode_configured: cfg_mode };
-
-	let line = snap.line || {};
-	let fe = snap.frontend || {};
-	let reg = snap.registration || {};
-	let dp = snap.datapath || {};
-	let cnt = snap.counters || {};
-	let active_mode = (line.active_mode_valid === false) ? '' : (line.active_mode || '');
-	let shown_mode = active_mode || line.configured_mode || cfg_mode;
-	let is_epon = index(shown_mode, 'epon-') == 0;
-
-	let proto = null;
-	let line_tok = safeToken(section_name);
-	if (line_tok && access('/usr/bin/pondctl', 'x')) {
-		if (is_epon && oam_sec)
-			proto = execJson('/usr/bin/pondctl status --line ' + line_tok);
-		else if (!is_epon && omci_sec)
-			proto = execJson('/usr/bin/pondctl status --line ' + line_tok);
-	}
-
-	return {
-		available: true,
-		device,
-		is_epon,
-		mode_active: active_mode,
-		mode_configured: line.configured_mode || cfg_mode,
-		lifecycle: line.lifecycle || 'unknown',
-		optical_signal: line.optical_signal === true || line.optical_signal == 1,
-		phy_ready: line.phy_ready === true || line.pcs_sync === true,
-		sync_state: is_epon ? (line.pcs_sync ? 'in-sync' : 'hunt') : (line.xgtc_sync || 'unknown'),
-		rx_power_dbm: (fe && !fe.error && type(fe.rx_power_dbm) in ['int', 'double']) ? fe.rx_power_dbm : null,
-		tx_power_dbm: (fe && !fe.error && type(fe.tx_power_dbm) in ['int', 'double']) ? fe.tx_power_dbm : null,
-		temp_c: (fe && !fe.error && type(fe.temperature_celsius) in ['int', 'double']) ? fe.temperature_celsius : null,
-		voltage_v: (fe && !fe.error && type(fe.voltage_volts) in ['int', 'double']) ? fe.voltage_volts : null,
-		tx_bias_ma: (fe && !fe.error && type(fe.tx_bias_ma) in ['int', 'double']) ? fe.tx_bias_ma : null,
-		calibration: fe?.calibration || 'unknown',
-		tx_gate_enabled: fe?.tx_gate_enabled === true,
-		onu_state: reg.onu_state || null,
-		onu_id: reg.onu_id_valid === true ? reg.onu_id : null,
-		mpcp_state: reg.mpcp_state || null,
-		llid: reg.llid_valid === true ? reg.llid : null,
-		upstream_tx_armed: reg.upstream_tx_armed === true,
-		data_path_configured: dp.data_path_configured === true,
-		service_ready: dp.service_ready === true,
-		counters: {
-			sync_losses: cnt.sync_losses ?? 0,
-			recoveries: cnt.recoveries ?? 0,
-			xgem_rx: cnt.xgem_rx ?? null,
-			xgem_tx: cnt.xgem_tx ?? null
-		},
-		protocol: proto ? {
-			channel_online: proto.channel_available === true,
-			loid_configured: proto.loid_configured === true,
-			auth: proto.authentication_meaning || proto.authentication_status || null,
-			olt_vendor: proto.olt_vendor_id || null,
-			olt_equipment: proto.olt_equipment_id || null,
-			backend_state: proto.backend_state || null,
-			vlan_ids: type(proto.vlan_ids) == 'array' ? proto.vlan_ids : [],
-			all_vlans: proto.data_path_all_vlans === true,
-			multicast_vlan_ids: type(proto.multicast_vlan_ids) == 'array' ? proto.multicast_vlan_ids : []
-		} : null
-	};
-}
-
-function readAccel(uci_ctx) {
-	let ppe = {
-		available: false,
-		total: 0,
-		bind: 0,
-		unbind: 0,
-		fin: 0,
-		ipv4: 0,
-		ipv6: 0,
-		l2b: 0,
-		bind_rate: readTrim('/sys/kernel/debug/ppe/bind_rate')
-	};
-
-	let summary_raw = readTrim('/sys/kernel/debug/ppe/summary');
-	if (summary_raw != null) {
-		ppe.available = true;
-		for (let tok in split(summary_raw, /\s+/)) {
-			let kv = split(tok, '=', 2);
-			if (length(kv) != 2)
-				continue;
-			let k = kv[0];
-			let v = +kv[1];
-			if (v == v && k in ['total', 'bind', 'unbind', 'fin', 'l2b', 'ipv4', 'ipv6'])
-				ppe[k] = v;
-		}
-	} else if (stat('/sys/kernel/debug/ppe/config')) {
-		ppe.available = true;
-	}
-
-	let sw_offload = false;
-	let hw_offload = false;
-	let fullcone = 0;
-	if (access('/etc/config/firewall', 'r')) {
-		uci_ctx.load('firewall');
-		uci_ctx.foreach('firewall', 'defaults', function(s) {
-			sw_offload = (s.flow_offloading == '1');
-			hw_offload = (s.flow_offloading_hw == '1');
-			fullcone = +(s.fullcone || 0);
-		});
-	}
-
-	let packet_steering = 0;
-	if (access('/etc/config/network', 'r')) {
-		uci_ctx.load('network');
-		uci_ctx.foreach('network', 'globals', function(s) {
-			packet_steering = +(s.packet_steering || 0);
-		});
-	}
-
-	let crypto_raw = readfile('/proc/crypto') || '';
-	let eip93 = index(crypto_raw, 'eip93') >= 0;
-	let devcrypto = stat('/dev/crypto') != null;
-
-	return {
-		ppe,
-		sw_offload,
-		hw_offload,
-		fullcone,
-		packet_steering,
-		eip93,
-		devcrypto
-	};
-}
-
-function serviceRunning(svc_list, name) {
-	let svc = svc_list?.[name];
-	if (!svc || type(svc.instances) != 'object')
-		return false;
-	for (let k in svc.instances) {
-		if (svc.instances[k]?.running === true)
-			return true;
-	}
-	return false;
-}
-
-function readServices(uci_ctx) {
-	let svc_list = {};
-	try {
-		let ub = ubus_connect();
-		if (ub) {
-			svc_list = ub.call('service', 'list') || {};
-			ub.disconnect();
-		}
-	} catch (e) {}
-
+function readServicesConfig(uci_ctx) {
 	let items = [];
 
 	if (access('/etc/init.d/airoha-pond', 'x')) {
-		let run = serviceRunning(svc_list, 'airoha-pond');
 		push(items, {
 			id: 'pond',
 			name: 'airoha-pond',
-			state: run ? 'running' : 'stopped',
+			ubus_name: 'airoha-pond',
+			configured: true,
 			path: 'admin/network/pon/status'
 		});
 	}
@@ -543,7 +542,7 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'firewall',
 			name: 'fw4 / PPE',
-			state: en ? 'active' : 'standby',
+			static_state: en ? 'active' : 'standby',
 			path: 'admin/network/firewall'
 		});
 	}
@@ -558,13 +557,12 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'iptv',
 			name: 'IPTV',
-			state: iptv_en ? 'active' : 'standby',
+			static_state: iptv_en ? 'active' : 'standby',
 			path: 'admin/network/iptv'
 		});
 	}
 
 	if (access('/etc/init.d/tr069-fake', 'x') || access('/etc/config/tr069_fake', 'r')) {
-		let run = serviceRunning(svc_list, 'tr069-fake');
 		let cfg_en = false;
 		if (access('/etc/config/tr069_fake', 'r')) {
 			uci_ctx.load('tr069_fake');
@@ -579,13 +577,13 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'tr069_fake',
 			name: 'TR-069 Fake',
-			state: run ? 'running' : (cfg_en ? 'stopped' : 'standby'),
+			ubus_name: 'tr069-fake',
+			configured: cfg_en,
 			path: 'admin/network/tr069_fake'
 		});
 	}
 
 	if (access('/etc/init.d/tailscale', 'x')) {
-		let run = serviceRunning(svc_list, 'tailscale');
 		let en = initEnabled('tailscale');
 		let ts_cfg = '0';
 		if (access('/etc/config/tailscale', 'r')) {
@@ -595,13 +593,13 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'tailscale',
 			name: 'Tailscale',
-			state: run ? 'running' : ((en || ts_cfg == '1') ? 'stopped' : 'standby'),
+			ubus_name: 'tailscale',
+			configured: en || ts_cfg == '1',
 			path: 'admin/vpn/tailscale'
 		});
 	}
 
 	if (access('/etc/init.d/ddns', 'x')) {
-		let run = serviceRunning(svc_list, 'ddns');
 		let en = initEnabled('ddns');
 		let active_rules = 0;
 		if (access('/etc/config/ddns', 'r')) {
@@ -614,7 +612,8 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'ddns',
 			name: 'DDNS',
-			state: run ? 'running' : ((en && active_rules > 0) ? 'stopped' : 'standby'),
+			ubus_name: 'ddns',
+			configured: en && active_rules > 0,
 			rules: active_rules,
 			path: 'admin/services/ddns'
 		});
@@ -630,13 +629,12 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'sqm',
 			name: 'SQM QoS',
-			state: sqm_en ? 'active' : 'standby',
+			static_state: sqm_en ? 'active' : 'standby',
 			path: 'admin/network/sqm'
 		});
 	}
 
 	if (access('/etc/init.d/ksmbd', 'x')) {
-		let run = serviceRunning(svc_list, 'ksmbd');
 		let shares = 0;
 		if (access('/etc/config/ksmbd', 'r')) {
 			uci_ctx.load('ksmbd');
@@ -656,7 +654,8 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'ksmbd',
 			name: 'SMB / Ksmbd',
-			state: run ? 'running' : 'standby',
+			ubus_name: 'ksmbd',
+			standby_if_stopped: true,
 			shares,
 			path: 'admin/services/ksmbd'
 		});
@@ -667,7 +666,7 @@ function readServices(uci_ctx) {
 		push(items, {
 			id: 'cpufreq',
 			name: 'CPU Freq',
-			state: en ? 'active' : 'standby',
+			static_state: en ? 'active' : 'standby',
 			path: 'admin/system/cpufreq'
 		});
 	}
@@ -675,7 +674,7 @@ function readServices(uci_ctx) {
 	push(items, {
 		id: 'leds',
 		name: 'LED',
-		state: 'active',
+		static_state: 'active',
 		path: 'admin/system/leds'
 	});
 
@@ -707,8 +706,24 @@ function readThermalZones() {
 }
 
 const methods = {
-	get_telemetry: {
+	get_static: {
 		call: function() {
+			let uci_ctx = cursor();
+			let variant = readTrim('/proc/device-tree/variant') || 'standard';
+
+			return {
+				variant,
+				storage: readStorage(),
+				ubi: readUbiHealth(),
+				pon_config: readPonConfig(uci_ctx),
+				accel: readAccelStatic(uci_ctx)
+			};
+		}
+	},
+
+	get_fast: {
+		call: function() {
+			let uci_ctx = cursor();
 			let uptime_raw = readTrim('/proc/uptime') || '0 0';
 			let uptime_sec = +(split(uptime_raw, /\s+/)[0] || 0);
 			let ts_ms = int(uptime_sec * 1000);
@@ -729,21 +744,8 @@ const methods = {
 			for (let spec in port_specs)
 				push(ports, readPort(spec));
 
-			if (slow_cache.accel == null || ts_ms < slow_cache.ts_ms ||
-			    (ts_ms - slow_cache.ts_ms) >= SLOW_CACHE_MS) {
-				let uci_ctx = cursor();
-				slow_cache.storage = readStorage();
-				slow_cache.ubi = readUbiHealth();
-				slow_cache.usb = readUsbPorts();
-				slow_cache.pon = readPonStatus(uci_ctx);
-				slow_cache.accel = readAccel(uci_ctx);
-				slow_cache.services = readServices(uci_ctx);
-				slow_cache.ts_ms = ts_ms;
-			}
-
 			return {
 				ts_ms,
-				variant,
 				soc_temp_c: therm.soc_temp_c,
 				cpu_die_temp_c: therm.cpu_die_temp_c,
 				cpu_stat: readCpuStat(),
@@ -752,16 +754,11 @@ const methods = {
 					count: readNumber('/proc/sys/net/netfilter/nf_conntrack_count'),
 					max: readNumber('/proc/sys/net/netfilter/nf_conntrack_max')
 				},
-				storage: slow_cache.storage,
-				ubi: slow_cache.ubi,
-				chassis: {
-					ports,
-					usb: slow_cache.usb,
-					leds: readLeds(slow_cache.pon)
-				},
-				pon: slow_cache.pon,
-				accel: slow_cache.accel,
-				services: slow_cache.services
+				ports,
+				usb: readUsbPorts(),
+				leds: readLeds(),
+				ppe: readPpe(),
+				services: readServicesConfig(uci_ctx)
 			};
 		}
 	}
