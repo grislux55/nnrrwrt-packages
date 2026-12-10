@@ -61,7 +61,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
   lint-and-tests:
-    name: Lint & Shell Tests
+    name: Lint, Shell & JS Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -119,6 +119,9 @@ jobs:
 
       - name: Run airoha-pon-data and tr069-fake mock test suite
         run: ./tests/test-airoha-pon-data.sh
+
+      - name: Run LuCI JavaScript unit tests
+        run: node tests/test-luci-logic.mjs
 
       - name: Check git whitespace hygiene
         env:
