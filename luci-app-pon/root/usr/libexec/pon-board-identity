@@ -100,10 +100,41 @@ read_image()
 	[ "$(wc -c < "$output")" -eq "$capacity" ] || fail "Short identity image"
 }
 
+LOCK_FILE="/tmp/airoha-pon-data.flock"
+LOCK_HELD=0
+work=""
+
+acquire_lock()
+{
+	local old_umask="" waited=0
+
+	old_umask="$(umask)"
+	umask 077
+	if ! exec 9>>"$LOCK_FILE"; then
+		umask "$old_umask"
+		fail "Cannot open board data lock file"
+	fi
+	umask "$old_umask"
+
+	while ! flock -x -n 9; do
+		waited=$((waited + 1))
+		[ "$waited" -ge 30 ] && fail "Board data is busy"
+		sleep 1
+	done
+	LOCK_HELD=1
+}
+
 cleanup()
 {
-	[ -n "$work" ] && rm -r "$work"
-	rmdir /tmp/airoha-pon-data.lock
+	if [ -n "$work" ]; then
+		rm -rf "$work"
+		work=""
+	fi
+	if [ "$LOCK_HELD" -eq 1 ]; then
+		flock -u 9 2>/dev/null || true
+		exec 9>&- 2>/dev/null || true
+		LOCK_HELD=0
+	fi
 }
 
 action="$1"
@@ -128,9 +159,10 @@ read|write)
 esac
 
 [ "$action" = write ] || [ "$#" -eq 1 ] || exit 2
-mkdir /tmp/airoha-pon-data.lock 2>/dev/null || fail "Board data is busy"
-work=
+acquire_lock
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 work="$(mktemp -d /tmp/pon-board-identity.XXXXXX)" || fail "Cannot create work directory"
 chmod 0700 "$work"
 

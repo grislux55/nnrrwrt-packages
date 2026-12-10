@@ -948,6 +948,9 @@ msgstr "光模块校准"
 msgid "Board identity"
 msgstr "板级身份"
 
+msgid "Factory calibration and identity"
+msgstr "出厂校准与身份数据"
+
 msgid "Bootloader (BL31 / U-Boot)"
 msgstr "引导加载程序（BL31 / U-Boot）"
 
@@ -963,11 +966,23 @@ msgstr "板级数据"
 msgid "OK"
 msgstr "正常"
 
+msgid "Corrupted"
+msgstr "已损坏"
+
 msgid "Empty"
 msgstr "空卷"
 
 msgid "Read error"
 msgstr "读取错误"
+
+msgid "Failed to read downloaded stream."
+msgstr "读取下载流失败。"
+
+msgid "Volume read returned empty data; check volume health and permissions."
+msgstr "卷读取返回空数据，请检查卷健康状态与权限。"
+
+msgid "Backup stream did not return a valid gzip archive; check volume health and permissions."
+msgstr "备份流未返回有效的 gzip 归档，请检查卷健康状态与权限。"
 
 msgid "Exported %s (%s)."
 msgstr "已导出 %s（%s）。"
@@ -975,20 +990,38 @@ msgstr "已导出 %s（%s）。"
 msgid "Exporting %s failed: %s"
 msgstr "导出 %s 失败：%s"
 
-msgid "Partial UBI backup downloaded (%d/%d volumes). Missing or unreadable volumes are recorded in MANIFEST.txt: %s"
-msgstr "已下载部分 UBI 备份（%d/%d 个卷）。缺失或读取失败的卷已在 MANIFEST.txt 中标明：%s"
+msgid "Partial board volume backup downloaded (%s). Unhealthy or missing volumes are recorded in MANIFEST.txt: %s"
+msgstr "已下载部分板级卷备份（%s）。异常或缺失卷已在 MANIFEST.txt 中记录：%s"
 
-msgid "Complete UBI backup downloaded (%d/%d volumes, %s)."
-msgstr "已下载完整 UBI 备份（%d/%d 个卷，%s）。"
+msgid "Board volume backup downloaded (%s)."
+msgstr "已下载板级卷备份（%s）。"
 
-msgid "Creating critical UBI backup failed: %s"
-msgstr "创建关键 UBI 备份失败：%s"
+msgid "Creating board volume backup failed: %s"
+msgstr "创建板级卷备份失败：%s"
 
-msgid "Sysupgrade UBI layout check passed: all critical volumes (bosa, ri, fip, ubootenv, ubootenv2) are present and FIP is non-empty."
-msgstr "Sysupgrade UBI 布局检查通过：全部关键卷（bosa、ri、fip、ubootenv、ubootenv2）均存在且 FIP 非空。"
+msgid "Sysupgrade UBI layout check passed: all required volumes (%s) are healthy and FIP is non-empty."
+msgstr "Sysupgrade UBI 布局检查通过：必需卷（%s）均健康且 FIP 非空。"
 
 msgid "Sysupgrade UBI layout check incomplete: missing or invalid volumes (%s). Repair the UBI layout before flashing."
 msgstr "Sysupgrade UBI 布局检查不完整：存在缺失或异常卷（%s）。刷机前请先修复 UBI 布局。"
+
+msgid "Board data partition check passed: all declared partitions (%s) are readable."
+msgstr "板级数据分区检查通过：声明的分区（%s）均可读。"
+
+msgid "Board data partition check incomplete: missing or unreadable partitions (%s)."
+msgstr "板级数据分区检查不完整：存在缺失或不可读分区（%s）。"
+
+msgid "Bad PEBs: %d"
+msgstr "坏块数：%d"
+
+msgid "Max erase count: %d"
+msgstr "最大擦写次数：%d"
+
+msgid "Available PEBs: %d / %d"
+msgstr "可用擦除块：%d / %d"
+
+msgid "UBI flash health (%s): %s"
+msgstr "UBI 闪存健康（%s）：%s"
 
 msgid "unknown"
 msgstr "未知"
@@ -1017,8 +1050,11 @@ msgstr "只读"
 msgid "Critical UBI volume health"
 msgstr "关键 UBI 卷健康状态"
 
-msgid "Read-only status of calibration, identity, bootloader and U-Boot environment UBI volumes (bosa, ri, fip, ubootenv, ubootenv2)."
-msgstr "校准、身份、引导加载程序与 U-Boot 环境变量 UBI 卷（bosa、ri、fip、ubootenv、ubootenv2）的只读健康状态。"
+msgid "Board data partition health"
+msgstr "板级数据分区健康状态"
+
+msgid "Read-only health status of board data and boot volumes (%s)."
+msgstr "板级数据与引导卷（%s）的只读健康状态。"
 
 msgid "Single volume export (read-only)"
 msgstr "单卷原始导出（只读）"
@@ -1026,14 +1062,14 @@ msgstr "单卷原始导出（只读）"
 msgid "Download %s"
 msgstr "下载 %s"
 
-msgid "Critical UBI volume backup"
-msgstr "关键 UBI 卷备份"
+msgid "Board volume backup"
+msgstr "板级卷备份"
 
-msgid "Download UBI backup (.tar.gz)"
-msgstr "下载 UBI 备份（.tar.gz）"
+msgid "Download volume backup (.tar.gz)"
+msgstr "下载板级卷备份（.tar.gz）"
 
-msgid "Exports a read-only archive of bosa, ri, fip, ubootenv and ubootenv2 with SHA-256 MANIFEST.txt. If any volume is missing or unreadable, available volumes are still archived with a warning."
-msgstr "只读打包导出 bosa、ri、fip、ubootenv 和 ubootenv2 及 SHA-256 校验清单 MANIFEST.txt；若部分卷缺失或读取失败，将打包其余可读卷并提示警告。"
+msgid "Streams a read-only archive of %s with SHA-256 MANIFEST.txt. If any volume is missing or unreadable, available volumes are still archived with a warning."
+msgstr "只读流式导出 %s 及 SHA-256 校验清单 MANIFEST.txt；若部分卷缺失或读取失败，将归档其余可读卷并提示警告。"
 
 msgid "PON registration state (kernel: pon0-registration)"
 msgstr "PON 注册状态 (内核: pon0-registration)"

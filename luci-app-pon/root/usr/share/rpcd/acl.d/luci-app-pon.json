@@ -15,11 +15,7 @@
 				"/usr/libexec/pon-board-identity read *": [ "exec" ],
 				"/usr/libexec/airoha-pon-data list": [ "exec" ],
 				"/usr/libexec/airoha-pon-data status": [ "exec" ],
-				"/usr/libexec/airoha-pon-data export *": [ "exec" ],
-				"/usr/libexec/airoha-pon-data backup": [ "exec" ],
-				"/tmp/pon-debug.tar.gz": [ "read" ],
-				"/tmp/pon-board-data-export.bin": [ "read" ],
-				"/tmp/pon-ubi-backup.tar.gz": [ "read" ]
+				"/tmp/pon-debug.tar.gz": [ "read" ]
 			}
 		},
 		"write": {
@@ -30,6 +26,8 @@
 			},
 			"file": {
 				"/tmp/pon-board-data.bin": [ "write" ],
+				"/usr/libexec/airoha-pon-data read *": [ "exec" ],
+				"/usr/libexec/airoha-pon-data backup-stream": [ "exec" ],
 				"/usr/libexec/airoha-pon-data write *": [ "exec" ],
 				"/usr/libexec/pon-board-identity write *": [ "exec" ],
 				"/usr/libexec/airoha-pon-debug collect": [ "exec" ],

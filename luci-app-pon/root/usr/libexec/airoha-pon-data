@@ -19,17 +19,19 @@ DEV_DIR="$PON_DATA_ROOT/dev"
 TMP_DIR="$PON_DATA_ROOT/tmp"
 SYSINFO_DIR="$PON_DATA_ROOT/tmp/sysinfo"
 
-LOCK_DIR="$TMP_DIR/airoha-pon-data.lock"
+LOCK_FILE="$TMP_DIR/airoha-pon-data.flock"
 UPLOAD_FILE="$TMP_DIR/pon-board-data.bin"
-EXPORT_FILE="$TMP_DIR/pon-board-data-export.bin"
-BACKUP_FILE="$TMP_DIR/pon-ubi-backup.tar.gz"
-CORE_VOLUMES="bosa ri fip ubootenv ubootenv2"
+BOOT_UBI_VOLUMES="fip ubootenv ubootenv2"
+MAX_READ_BYTES=16777216
 
 LOCK_HELD=0
 work=""
 storage=""
 capacity=0
 parent=""
+BOARD_VOLUMES=""
+BOARD_UBI_PARENT=""
+BOARD_HAS_UBI=0
 
 fail()
 {
@@ -45,6 +47,15 @@ valid_name()
 	return 0
 }
 
+read_sys_int()
+{
+	local val=""
+	[ -r "$1" ] || return 1
+	val="$(cat "$1" 2>/dev/null)"
+	case "$val" in ''|*[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$val"
+}
+
 is_protected_boot_volume()
 {
 	case "$1" in
@@ -58,6 +69,7 @@ volume_role()
 	case "$1" in
 		bosa) printf 'calibration' ;;
 		ri) printf 'identity' ;;
+		factory) printf 'factory' ;;
 		fip) printf 'bootloader' ;;
 		ubootenv) printf 'ubootenv' ;;
 		ubootenv2) printf 'ubootenv_redundant' ;;
@@ -67,14 +79,42 @@ volume_role()
 
 acquire_lock()
 {
-	mkdir "$LOCK_DIR" 2>/dev/null || fail "Another board data operation is in progress"
+	local old_umask="" waited=0
+
+	old_umask="$(umask)"
+	umask 077
+	if ! exec 9>>"$LOCK_FILE"; then
+		umask "$old_umask"
+		fail "Cannot open board data lock file"
+	fi
+	umask "$old_umask"
+
+	while ! flock -x -n 9; do
+		waited=$((waited + 1))
+		[ "$waited" -ge 30 ] && fail "Another board data operation is in progress"
+		sleep 1
+	done
 	LOCK_HELD=1
 }
 
 cleanup()
 {
-	[ -n "$work" ] && rm -rf "$work"
-	[ "$LOCK_HELD" -eq 1 ] && rmdir "$LOCK_DIR" 2>/dev/null || true
+	if [ -n "$work" ]; then
+		rm -rf "$work"
+		work=""
+	fi
+	if [ "$LOCK_HELD" -eq 1 ]; then
+		flock -u 9 2>/dev/null || true
+		exec 9>&- 2>/dev/null || true
+		LOCK_HELD=0
+	fi
+}
+
+setup_traps()
+{
+	trap cleanup EXIT
+	trap 'cleanup; exit 130' INT
+	trap 'cleanup; exit 143' TERM
 }
 
 compute_sha256()
@@ -88,6 +128,15 @@ compute_sha256()
 	else
 		printf 'unavailable\n'
 	fi
+}
+
+list_contains()
+{
+	local list="$1" needle="$2" item=""
+	for item in $list; do
+		[ "$item" = "$needle" ] && return 0
+	done
+	return 1
 }
 
 lookup_pon_data()
@@ -104,6 +153,75 @@ lookup_pon_data()
 		[ -n "$l_type" ] || exit 1
 		printf '%s|%s|%s\n' "$l_type" "${l_size:-0}" "${l_parent:-}"
 	)
+}
+
+list_pon_data_targets()
+{
+	[ -r "$BOARD_JSON" ] || return 0
+	(
+		local keys="" k=""
+		json_load "$(cat "$BOARD_JSON")" 2>/dev/null || exit 0
+		json_select pon_data 2>/dev/null || exit 0
+		json_get_keys keys
+		for k in $keys; do
+			valid_name "$k" || continue
+			printf '%s\n' "$k"
+		done
+	)
+}
+
+discover_board_layout()
+{
+	local targets="" vol="" pd_info="" pd_type="" pd_rest="" pd_parent=""
+	local has_ubi_target=0 has_mtd_target=0
+
+	BOARD_VOLUMES=""
+	BOARD_UBI_PARENT=""
+	BOARD_HAS_UBI=0
+
+	targets="$(list_pon_data_targets)"
+	for vol in $targets; do
+		pd_info="$(lookup_pon_data "$vol" 2>/dev/null || true)"
+		[ -n "$pd_info" ] || continue
+		pd_type="${pd_info%%|*}"
+		pd_rest="${pd_info#*|}"
+		pd_parent="${pd_rest#*|}"
+		case "$pd_type" in
+			ubi)
+				has_ubi_target=1
+				if [ -z "$BOARD_UBI_PARENT" ] && [ -n "$pd_parent" ]; then
+					BOARD_UBI_PARENT="$pd_parent"
+				fi
+				;;
+			mtd)
+				has_mtd_target=1
+				;;
+		esac
+		list_contains "$BOARD_VOLUMES" "$vol" || BOARD_VOLUMES="${BOARD_VOLUMES:+$BOARD_VOLUMES }$vol"
+	done
+
+	if [ "$has_ubi_target" -eq 1 ]; then
+		BOARD_HAS_UBI=1
+		[ -n "$BOARD_UBI_PARENT" ] || BOARD_UBI_PARENT="ubi"
+	elif [ "$has_mtd_target" -eq 0 ]; then
+		if [ -n "$(nand_find_ubi "ubi" 2>/dev/null || true)" ]; then
+			BOARD_HAS_UBI=1
+			BOARD_UBI_PARENT="ubi"
+		fi
+	fi
+
+	if [ "$BOARD_HAS_UBI" -eq 1 ]; then
+		for vol in $BOOT_UBI_VOLUMES; do
+			list_contains "$BOARD_VOLUMES" "$vol" || BOARD_VOLUMES="${BOARD_VOLUMES:+$BOARD_VOLUMES }$vol"
+		done
+	fi
+}
+
+is_allowed_volume()
+{
+	valid_name "$1" || return 1
+	discover_board_layout
+	list_contains "$BOARD_VOLUMES" "$1"
 }
 
 load_target()
@@ -198,15 +316,16 @@ probe_volume()
 {
 	local vol="$1"
 	local pd_info="" pd_type="" pd_size="" pd_parent=""
-	local idx="" ubidev="" volume="" entry="" rebs="" ebsize="" dbytes=""
+	local idx="" ubidev="" volume="" entry="" rebs="" ebsize="" dbytes="" corr=""
 
 	v_name="$vol"
 	v_role="$(volume_role "$vol")"
 	v_storage="ubi"
-	v_parent="ubi"
+	v_parent="${BOARD_UBI_PARENT:-ubi}"
 	v_declared_size=0
 	v_writable=0
 	v_present=0
+	v_corrupted=0
 	v_device=""
 	v_vol_type=""
 	v_reserved_bytes=0
@@ -227,6 +346,7 @@ probe_volume()
 	fi
 
 	if [ "$v_storage" = "mtd" ]; then
+		v_parent=""
 		idx="$(find_mtd_index "$vol" 2>/dev/null)"
 		if [ -z "$idx" ]; then
 			v_status="missing"
@@ -234,8 +354,8 @@ probe_volume()
 			return 1
 		fi
 		v_device="mtd$idx"
-		if [ -r "$SYS_MTD/mtd$idx/size" ]; then
-			v_reserved_bytes="$(cat "$SYS_MTD/mtd$idx/size" 2>/dev/null || echo 0)"
+		if rebs="$(read_sys_int "$SYS_MTD/mtd$idx/size")"; then
+			v_reserved_bytes="$rebs"
 		fi
 		v_data_bytes="$v_reserved_bytes"
 		v_vol_type="mtd"
@@ -263,6 +383,11 @@ probe_volume()
 			v_error="Invalid MTD partition size"
 			return 1
 		fi
+		if [ "$v_read_bytes" -gt "$MAX_READ_BYTES" ]; then
+			v_status="read_error"
+			v_error="Partition exceeds 16 MiB export limit ($v_read_bytes bytes)"
+			return 1
+		fi
 		v_status="ok"
 		return 0
 	fi
@@ -286,18 +411,21 @@ probe_volume()
 	entry="$SYS_UBI/$volume"
 	[ -r "$entry/type" ] && v_vol_type="$(cat "$entry/type" 2>/dev/null)"
 	[ -n "$v_vol_type" ] || v_vol_type="unknown"
-	rebs="$(cat "$entry/reserved_ebs" 2>/dev/null || echo 0)"
-	ebsize="$(cat "$entry/usable_eb_size" 2>/dev/null || echo 0)"
-	case "$rebs" in ''|*[!0-9]*) rebs=0 ;; esac
-	case "$ebsize" in ''|*[!0-9]*) ebsize=0 ;; esac
+	rebs="$(read_sys_int "$entry/reserved_ebs" || echo 0)"
+	ebsize="$(read_sys_int "$entry/usable_eb_size" || echo 0)"
 	v_reserved_bytes=$((rebs * ebsize))
 
-	if [ -r "$entry/data_bytes" ]; then
-		dbytes="$(cat "$entry/data_bytes" 2>/dev/null || echo 0)"
-		case "$dbytes" in ''|*[!0-9]*) dbytes=0 ;; esac
+	if dbytes="$(read_sys_int "$entry/data_bytes")"; then
 		v_data_bytes="$dbytes"
 	else
 		v_data_bytes="$v_reserved_bytes"
+	fi
+
+	if corr="$(read_sys_int "$entry/corrupted")" && [ "$corr" -ne 0 ]; then
+		v_corrupted=1
+		v_status="corrupted"
+		v_error="UBI volume is marked corrupted"
+		return 1
 	fi
 
 	if [ "$v_declared_size" -gt 0 ] && [ "$v_reserved_bytes" -lt "$v_declared_size" ]; then
@@ -324,6 +452,12 @@ probe_volume()
 		v_read_bytes="$v_data_bytes"
 	fi
 
+	if [ "$v_read_bytes" -gt "$MAX_READ_BYTES" ]; then
+		v_status="read_error"
+		v_error="Volume exceeds 16 MiB export limit ($v_read_bytes bytes)"
+		return 1
+	fi
+
 	v_status="ok"
 	return 0
 }
@@ -333,7 +467,19 @@ read_volume_to_file()
 	local vol="$1" out_file="$2"
 	local dev_path="" actual_bytes=0
 
+	if ! list_contains "$BOARD_VOLUMES" "$vol"; then
+		v_status="read_error"
+		v_error="Target $vol is not an allowed board volume"
+		return 1
+	fi
+
 	probe_volume "$vol" || return 1
+
+	if [ "$v_read_bytes" -le 0 ] || [ "$v_read_bytes" -gt "$MAX_READ_BYTES" ]; then
+		v_status="read_error"
+		v_error="Volume size exceeds 16 MiB export limit"
+		return 1
+	fi
 
 	dev_path="$DEV_DIR/$v_device"
 	if [ "$v_storage" = "mtd" ] && [ "$v_vol_type" = "mtd-nand" ]; then
@@ -367,30 +513,62 @@ read_volume_to_file()
 cmd_status()
 {
 	local board_name_val="unknown" ubidev="" sysupgrade_ready=1 fip_nonempty=0
-	local vol="" missing_list=""
+	local vol="" missing_list="" required_vol=0 val=""
 
+	discover_board_layout
 	[ -r "$SYSINFO_DIR/board_name" ] && board_name_val="$(cat "$SYSINFO_DIR/board_name" 2>/dev/null || printf 'unknown')"
-	ubidev="$(nand_find_ubi "ubi" 2>/dev/null || true)"
-	[ -n "$ubidev" ] || sysupgrade_ready=0
+
+	if [ "$BOARD_HAS_UBI" -eq 1 ]; then
+		ubidev="$(nand_find_ubi "$BOARD_UBI_PARENT" 2>/dev/null || true)"
+		[ -n "$ubidev" ] || sysupgrade_ready=0
+	else
+		[ -n "$BOARD_VOLUMES" ] || sysupgrade_ready=0
+	fi
 
 	json_init
 	json_add_string board_name "$board_name_val"
+	json_add_boolean ubi_required "$BOARD_HAS_UBI"
+	json_add_string ubi_parent "$BOARD_UBI_PARENT"
 	if [ -n "$ubidev" ]; then
 		json_add_boolean ubi_present 1
 		json_add_string ubi_device "$ubidev"
+		if [ -d "$SYS_UBI/$ubidev" ]; then
+			json_add_object ubi_health
+			if val="$(read_sys_int "$SYS_UBI/$ubidev/bad_peb_count")"; then
+				json_add_int bad_peb_count "$val"
+			fi
+			if val="$(read_sys_int "$SYS_UBI/$ubidev/max_ec")"; then
+				json_add_int max_ec "$val"
+			fi
+			if val="$(read_sys_int "$SYS_UBI/$ubidev/avail_eraseblocks")"; then
+				json_add_int avail_eraseblocks "$val"
+			fi
+			if val="$(read_sys_int "$SYS_UBI/$ubidev/total_eraseblocks")"; then
+				json_add_int total_eraseblocks "$val"
+			fi
+			json_close_object
+		fi
 	else
 		json_add_boolean ubi_present 0
 		json_add_string ubi_device ""
 	fi
 
 	json_add_array volumes
-	for vol in $CORE_VOLUMES; do
+	for vol in $BOARD_VOLUMES; do
 		probe_volume "$vol" || true
 
-		if [ "$vol" = "fip" ] && [ "$v_present" -eq 1 ] && [ "$v_data_bytes" -gt 0 ]; then
+		if [ "$vol" = "fip" ] && [ "$v_present" -eq 1 ] && [ "$v_corrupted" -eq 0 ] && [ "$v_data_bytes" -gt 0 ]; then
 			fip_nonempty=1
 		fi
-		if [ "$v_storage" = "ubi" ] && [ "$v_status" != "ok" ]; then
+
+		required_vol=0
+		if [ "$BOARD_HAS_UBI" -eq 1 ] && [ "$v_storage" = "ubi" ]; then
+			required_vol=1
+		elif [ "$BOARD_HAS_UBI" -eq 0 ] && [ "$v_storage" = "mtd" ]; then
+			required_vol=1
+		fi
+
+		if [ "$required_vol" -eq 1 ] && [ "$v_status" != "ok" ]; then
 			sysupgrade_ready=0
 			missing_list="${missing_list:+$missing_list }$vol"
 		fi
@@ -399,15 +577,12 @@ cmd_status()
 		json_add_string name "$v_name"
 		json_add_string role "$v_role"
 		json_add_boolean writable "$v_writable"
-		if [ "$v_storage" = "ubi" ]; then
-			json_add_boolean required_for_sysupgrade 1
-		else
-			json_add_boolean required_for_sysupgrade 0
-		fi
+		json_add_boolean required_for_sysupgrade "$required_vol"
 		json_add_string storage "$v_storage"
 		json_add_string parent "$v_parent"
 		json_add_string device "$v_device"
 		json_add_boolean present "$v_present"
+		json_add_boolean corrupted "$v_corrupted"
 		json_add_string volume_type "$v_vol_type"
 		json_add_int declared_size "$v_declared_size"
 		json_add_int reserved_bytes "$v_reserved_bytes"
@@ -437,80 +612,57 @@ cmd_read()
 {
 	local target_name="$1" out_path="$2"
 
-	valid_name "$target_name" || fail "Invalid target name"
-	acquire_lock
-	trap cleanup EXIT
-	work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
-	chmod 0700 "$work"
-
-	read_volume_to_file "$target_name" "$work/$target_name.bin" || fail "${v_error:-Read failed}"
-	if [ -z "$out_path" ] || [ "$out_path" = "-" ]; then
-		cat "$work/$target_name.bin"
-	else
-		chmod 0600 "$work/$target_name.bin"
-		mv -f "$work/$target_name.bin" "$out_path" || fail "Cannot write output file"
+	is_allowed_volume "$target_name" || fail "Target $target_name is not an allowed board volume"
+	if [ -n "$out_path" ] && [ "$out_path" != "-" ]; then
+		fail "Direct file output is disabled; redirect stdout instead"
 	fi
-}
 
-cmd_export()
-{
-	local target_name="$1" size=0 sha256=""
-
-	valid_name "$target_name" || fail "Invalid target name"
 	acquire_lock
-	trap cleanup EXIT
+	setup_traps
 	work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
 	chmod 0700 "$work"
-	rm -f "$EXPORT_FILE"
 
 	read_volume_to_file "$target_name" "$work/$target_name.bin" || fail "${v_error:-Read failed}"
-	size="$(wc -c < "$work/$target_name.bin")"
-	sha256="$(compute_sha256 "$work/$target_name.bin")"
-	chmod 0600 "$work/$target_name.bin"
-	mv -f "$work/$target_name.bin" "$EXPORT_FILE" || fail "Cannot publish exported board data"
-
-	json_init
-	json_add_string name "$target_name"
-	json_add_string storage "$v_storage"
-	json_add_string device "$v_device"
-	json_add_string path "$EXPORT_FILE"
-	json_add_int size "$size"
-	json_add_string sha256 "$sha256"
-	json_dump
+	cat "$work/$target_name.bin"
 }
 
-cmd_backup()
+stage_backup_bundle()
 {
 	local board_id="unknown" model_name="unknown" generated_at=""
-	local vol="" ok_count=0 fail_count=0 total_count=5
-	local file_size=0 file_sha="-" file_name="-" note="-"
-	local integrity="complete" complete_bool=1
-	local archive_size=0 archive_sha=""
-	local vol_lines=""
+	local vol="" file_size=0 file_sha="-" file_name="-" note="-"
+	local volumes_csv=""
 
-	acquire_lock
-	trap cleanup EXIT
-	work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
-	rm -f "$BACKUP_FILE"
-	mkdir -p "$work/bundle" || fail "Cannot create backup staging directory"
-	chmod 0700 "$work" "$work/bundle"
+	ok_count=0
+	fail_count=0
+	total_count=0
+	integrity="complete"
+	complete_bool=1
+	BACKUP_FILES=""
+
+	for vol in $BOARD_VOLUMES; do
+		total_count=$((total_count + 1))
+		volumes_csv="${volumes_csv:+$volumes_csv,}$vol"
+	done
+	[ "$total_count" -gt 0 ] || fail "No board volumes configured for backup"
+
+	mkdir -p "$work/pkg" || fail "Cannot create backup staging directory"
+	chmod 0700 "$work/pkg"
 
 	[ -r "$SYSINFO_DIR/board_name" ] && board_id="$(cat "$SYSINFO_DIR/board_name" 2>/dev/null || printf 'unknown')"
 	[ -r "$SYSINFO_DIR/model" ] && model_name="$(cat "$SYSINFO_DIR/model" 2>/dev/null || printf 'unknown')"
 	generated_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date '+%Y-%m-%dT%H:%M:%S')"
 
-	set -- MANIFEST.txt
 	: > "$work/warnings.txt"
 	: > "$work/manifest_rows.tsv"
 
-	for vol in $CORE_VOLUMES; do
-		if read_volume_to_file "$vol" "$work/bundle/$vol.bin"; then
+	for vol in $BOARD_VOLUMES; do
+		if read_volume_to_file "$vol" "$work/pkg/$vol.bin"; then
 			ok_count=$((ok_count + 1))
-			file_size="$(wc -c < "$work/bundle/$vol.bin")"
-			file_sha="$(compute_sha256 "$work/bundle/$vol.bin")"
+			file_size="$(wc -c < "$work/pkg/$vol.bin")"
+			file_sha="$(compute_sha256 "$work/pkg/$vol.bin")"
 			file_name="$vol.bin"
 			note="-"
-			set -- "$@" "$file_name"
+			BACKUP_FILES="${BACKUP_FILES:+$BACKUP_FILES }$file_name"
 		else
 			fail_count=$((fail_count + 1))
 			file_size=0
@@ -525,7 +677,7 @@ cmd_backup()
 	done
 
 	if [ "$ok_count" -eq 0 ]; then
-		fail "All critical volumes failed or are missing; no backup archive created"
+		fail "All board volumes failed or are missing; no backup archive created"
 	fi
 
 	if [ "$fail_count" -gt 0 ]; then
@@ -534,29 +686,74 @@ cmd_backup()
 	fi
 
 	{
-		printf '# NNRRWrt Critical UBI Volume Backup Manifest\n'
+		printf '# NNRRWrt Board Volume Backup Manifest\n'
 		printf 'generated_at=%s\n' "$generated_at"
 		printf 'board_name=%s\n' "$board_id"
 		printf 'model=%s\n' "$model_name"
 		printf 'integrity=%s\n' "$integrity"
 		printf 'volumes_ok=%d/%d\n' "$ok_count" "$total_count"
-		printf 'volumes=bosa,ri,fip,ubootenv,ubootenv2\n'
+		printf 'volumes=%s\n' "$volumes_csv"
 		printf '\n'
 		printf 'volume\tstatus\tstorage\tdevice\tvolume_type\tbytes\tsha256\tfile\tnote\n'
 		cat "$work/manifest_rows.tsv"
-	} > "$work/bundle/MANIFEST.txt"
+	} > "$work/pkg/MANIFEST.txt"
+}
 
-	tar -C "$work/bundle" -czf "$work/pon-ubi-backup.tar.gz" "$@" ||
-		fail "Failed to create backup archive"
-	chmod 0600 "$work/pon-ubi-backup.tar.gz"
-	mv -f "$work/pon-ubi-backup.tar.gz" "$BACKUP_FILE" ||
-		fail "Failed to publish backup archive"
+cmd_backup_stream()
+{
+	discover_board_layout
+	acquire_lock
+	setup_traps
+	work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
+	chmod 0700 "$work"
 
-	archive_size="$(wc -c < "$BACKUP_FILE")"
-	archive_sha="$(compute_sha256 "$BACKUP_FILE")"
+	stage_backup_bundle
+	# shellcheck disable=SC2086
+	tar -C "$work/pkg" -czf - MANIFEST.txt $BACKUP_FILES ||
+		fail "Failed to stream backup archive"
+}
+
+cmd_backup()
+{
+	local out_path="${1:-}"
+	local archive_size=0 archive_sha="" vol_lines=""
+
+	if [ "$out_path" = "-" ]; then
+		cmd_backup_stream
+		return
+	fi
+
+	discover_board_layout
+	acquire_lock
+	setup_traps
+	work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
+	chmod 0700 "$work"
+
+	stage_backup_bundle
+
+	if [ -n "$out_path" ]; then
+		# shellcheck disable=SC2086
+		tar -C "$work/pkg" -czf "$work/backup.tar.gz" MANIFEST.txt $BACKUP_FILES ||
+			fail "Failed to create backup archive"
+		chmod 0600 "$work/backup.tar.gz"
+		mv -f "$work/backup.tar.gz" "$out_path" ||
+			fail "Failed to write backup archive"
+	else
+		out_path="$(mktemp "$TMP_DIR/pon-board-backup.XXXXXX")" ||
+			fail "Cannot create backup output file"
+		chmod 0600 "$out_path"
+		# shellcheck disable=SC2086
+		if ! tar -C "$work/pkg" -czf "$out_path" MANIFEST.txt $BACKUP_FILES; then
+			rm -f "$out_path"
+			fail "Failed to create backup archive"
+		fi
+	fi
+
+	archive_size="$(wc -c < "$out_path")"
+	archive_sha="$(compute_sha256 "$out_path")"
 
 	json_init
-	json_add_string path "$BACKUP_FILE"
+	json_add_string path "$out_path"
 	json_add_int size "$archive_size"
 	json_add_string sha256 "$archive_sha"
 	json_add_string integrity "$integrity"
@@ -606,14 +803,14 @@ read)
 	cmd_read "$2" "${3:-}"
 	exit 0
 	;;
-export)
-	[ "$#" -eq 2 ] || exit 2
-	cmd_export "$2"
+backup-stream)
+	[ "$#" -eq 1 ] || exit 2
+	cmd_backup_stream
 	exit 0
 	;;
 backup)
-	[ "$#" -eq 1 ] || exit 2
-	cmd_backup
+	[ "$#" -eq 1 ] || [ "$#" -eq 2 ] || exit 2
+	cmd_backup "${2:-}"
 	exit 0
 	;;
 write)
@@ -621,13 +818,13 @@ write)
 	load_target "$2"
 	;;
 *)
-	echo "usage: airoha-pon-data list | status | read NAME [OUT] | export NAME | backup | write NAME" >&2
+	echo "usage: airoha-pon-data list | status | read NAME [-] | backup-stream | backup [OUT|-] | write NAME" >&2
 	exit 2
 	;;
 esac
 
 acquire_lock
-trap cleanup EXIT
+setup_traps
 work="$(mktemp -d "$TMP_DIR/airoha-pon-data.XXXXXX")" || fail "Cannot create work directory"
 chmod 0700 "$work"
 mv "$UPLOAD_FILE" "$work/input" || fail "Uploaded image is missing"
