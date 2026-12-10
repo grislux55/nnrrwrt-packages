@@ -448,6 +448,8 @@ return view.extend({
 		var tempParts = [];
 		if (typeof tel.soc_temp_c === 'number')
 			tempParts.push('SoC ' + fmtNum(tel.soc_temp_c, 1, 1) + NBSP + '°C');
+		if (typeof tel.cpu_die_temp_c === 'number')
+			tempParts.push('CPU ' + fmtNum(tel.cpu_die_temp_c, 1, 1) + NBSP + '°C');
 		if (typeof pon.temp_c === 'number')
 			tempParts.push('BOSA ' + fmtNum(pon.temp_c, 1, 1) + NBSP + '°C');
 

@@ -7,6 +7,17 @@ import { access, glob, lsdir, open, popen, readfile, stat, statvfs } from 'fs';
 import { cursor } from 'uci';
 import { connect as ubus_connect } from 'ubus';
 
+const SLOW_CACHE_MS = 8000;
+let slow_cache = {
+	ts_ms: -SLOW_CACHE_MS,
+	storage: null,
+	ubi: null,
+	usb: [],
+	pon: { available: false },
+	accel: null,
+	services: []
+};
+
 function readTrim(path) {
 	let content = readfile(path);
 	if (content == null)
@@ -633,10 +644,19 @@ function readServices(uci_ctx) {
 				shares++;
 			});
 		}
+		if (access('/var/run/config/ksmbd', 'r')) {
+			let run_uci = cursor('/var/run/config');
+			if (run_uci) {
+				run_uci.load('ksmbd');
+				run_uci.foreach('ksmbd', 'share', function(s) {
+					shares++;
+				});
+			}
+		}
 		push(items, {
 			id: 'ksmbd',
 			name: 'SMB / Ksmbd',
-			state: (run && shares > 0) ? 'running' : 'standby',
+			state: run ? 'running' : 'standby',
 			shares,
 			path: 'admin/services/ksmbd'
 		});
@@ -662,14 +682,38 @@ function readServices(uci_ctx) {
 	return items;
 }
 
+function readThermalZones() {
+	let soc_milli = null;
+	let die_milli = null;
+	let zones = lsdir('/sys/class/thermal') || [];
+
+	for (let z in zones) {
+		if (!match(z, /^thermal_zone[0-9]+$/))
+			continue;
+		let base = '/sys/class/thermal/' + z;
+		let ztype = readTrim(base + '/type');
+		if (ztype == 'cpu-thermal' && soc_milli == null)
+			soc_milli = readNumber(base + '/temp');
+		else if (ztype == 'cpu-die-thermal' && die_milli == null)
+			die_milli = readNumber(base + '/temp');
+	}
+	if (soc_milli == null)
+		soc_milli = readNumber('/sys/class/thermal/thermal_zone0/temp');
+
+	return {
+		soc_temp_c: soc_milli != null ? (soc_milli / 1000.0) : null,
+		cpu_die_temp_c: die_milli != null ? (die_milli / 1000.0) : null
+	};
+}
+
 const methods = {
 	get_telemetry: {
 		call: function() {
-			let uci_ctx = cursor();
 			let uptime_raw = readTrim('/proc/uptime') || '0 0';
 			let uptime_sec = +(split(uptime_raw, /\s+/)[0] || 0);
+			let ts_ms = int(uptime_sec * 1000);
 			let variant = readTrim('/proc/device-tree/variant') || 'standard';
-			let soc_temp_milli = readNumber('/sys/class/thermal/thermal_zone0/temp');
+			let therm = readThermalZones();
 
 			let port_specs = [
 				{ id: 'pon0', label: 'PON', role: 'optical', max_mbps: 10000 },
@@ -684,28 +728,40 @@ const methods = {
 			let ports = [];
 			for (let spec in port_specs)
 				push(ports, readPort(spec));
-			let pon = readPonStatus(uci_ctx);
+
+			if (slow_cache.accel == null || ts_ms < slow_cache.ts_ms ||
+			    (ts_ms - slow_cache.ts_ms) >= SLOW_CACHE_MS) {
+				let uci_ctx = cursor();
+				slow_cache.storage = readStorage();
+				slow_cache.ubi = readUbiHealth();
+				slow_cache.usb = readUsbPorts();
+				slow_cache.pon = readPonStatus(uci_ctx);
+				slow_cache.accel = readAccel(uci_ctx);
+				slow_cache.services = readServices(uci_ctx);
+				slow_cache.ts_ms = ts_ms;
+			}
 
 			return {
-				ts_ms: int(uptime_sec * 1000),
+				ts_ms,
 				variant,
-				soc_temp_c: soc_temp_milli != null ? (soc_temp_milli / 1000.0) : null,
+				soc_temp_c: therm.soc_temp_c,
+				cpu_die_temp_c: therm.cpu_die_temp_c,
 				cpu_stat: readCpuStat(),
 				cpu_freq: readCpuFreq(),
 				conntrack: {
 					count: readNumber('/proc/sys/net/netfilter/nf_conntrack_count'),
 					max: readNumber('/proc/sys/net/netfilter/nf_conntrack_max')
 				},
-				storage: readStorage(),
-				ubi: readUbiHealth(),
+				storage: slow_cache.storage,
+				ubi: slow_cache.ubi,
 				chassis: {
 					ports,
-					usb: readUsbPorts(),
-					leds: readLeds(pon)
+					usb: slow_cache.usb,
+					leds: readLeds(slow_cache.pon)
 				},
-				pon,
-				accel: readAccel(uci_ctx),
-				services: readServices(uci_ctx)
+				pon: slow_cache.pon,
+				accel: slow_cache.accel,
+				services: slow_cache.services
 			};
 		}
 	}
