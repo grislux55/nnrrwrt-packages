@@ -8,6 +8,15 @@ esac
 
 . /usr/share/libubox/jshn.sh
 
+validate_rt_table() {
+	local tbl="$1"
+	case "$tbl" in
+		''|0*|*[!0-9]*) return 1 ;;
+	esac
+	[ "${#tbl}" -le 3 ] || return 1
+	[ "$tbl" -ge 1 ] && [ "$tbl" -le 252 ]
+}
+
 find_default_nexthop() {
 	local want_target="$1"
 	local idx=1 target mask nh
@@ -48,7 +57,12 @@ extract_default_nexthop() {
 
 case "$INTERFACE" in
 	tr069)
-		table="$(uci -q get tr069_fake.main.ip4table || echo 169)"
+		table="$(uci -q get tr069_fake.main.ip4table 2>/dev/null || true)"
+		[ -n "$table" ] || table="169"
+		if ! validate_rt_table "$table"; then
+			logger -t tr069-fake "Ignoring invalid ip4table (must be 1-252): $table"
+			exit 0
+		fi
 		if [ "$ACTION" = "ifdown" ]; then
 			ip -4 route del default table "$table" 2>/dev/null || true
 			exit 0
@@ -69,7 +83,12 @@ case "$INTERFACE" in
 		fi
 		;;
 	tr069_6)
-		table="$(uci -q get tr069_fake.main.ip6table || echo 169)"
+		table="$(uci -q get tr069_fake.main.ip6table 2>/dev/null || true)"
+		[ -n "$table" ] || table="169"
+		if ! validate_rt_table "$table"; then
+			logger -t tr069-fake "Ignoring invalid ip6table (must be 1-252): $table"
+			exit 0
+		fi
 		if [ "$ACTION" = "ifdown" ]; then
 			ip -6 route del default table "$table" 2>/dev/null || true
 			exit 0

@@ -64,6 +64,15 @@ validate_uint() {
 	return 0
 }
 
+validate_rt_table() {
+	local tbl="$1"
+	case "$tbl" in
+		''|0*|*[!0-9]*) return 1 ;;
+	esac
+	[ "${#tbl}" -le 3 ] || return 1
+	[ "$tbl" -ge 1 ] && [ "$tbl" -le 252 ]
+}
+
 read_omci_fallback() {
 	local snap="/tmp/airoha-pond-tr069.${PON_LINE}.json"
 	OMCI_VLAN=""
@@ -132,8 +141,8 @@ load_config() {
 	config_get IPV6_ADDR main ipv6_addr ""
 	config_get IPV6_GW main ipv6_gw ""
 	config_get IPV6_DNS main ipv6_dns ""
-	config_get IP4TABLE main ip4table "169"
-	config_get IP6TABLE main ip6table "169"
+	config_get IP4TABLE main ip4table ""
+	config_get IP6TABLE main ip6table ""
 	config_get ACS_URL main acs_url "http://acs.example.invalid:9090/acs"
 	config_get ACS_USER main acs_username ""
 	config_get ACS_PASS main acs_password ""
@@ -155,8 +164,16 @@ load_config() {
 
 	[ "$ACTION" = "stop" ] && ENABLED=0
 	validate_pon_line "$PON_LINE" || refuse "Invalid pon_line: $PON_LINE"
-	validate_uint "$IP4TABLE" || IP4TABLE="169"
-	validate_uint "$IP6TABLE" || IP6TABLE="169"
+	if [ -z "$IP4TABLE" ]; then
+		IP4TABLE="169"
+	else
+		validate_rt_table "$IP4TABLE" || refuse "Invalid routing table (must be 1-252): $IP4TABLE"
+	fi
+	if [ -z "$IP6TABLE" ]; then
+		IP6TABLE="169"
+	else
+		validate_rt_table "$IP6TABLE" || refuse "Invalid routing table (must be 1-252): $IP6TABLE"
+	fi
 	if ! validate_uint "$PERIODIC_INT" || [ "$PERIODIC_INT" -lt 10 ]; then
 		PERIODIC_INT="43200"
 	fi

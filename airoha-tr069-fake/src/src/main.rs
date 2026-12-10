@@ -529,14 +529,15 @@ fn run_daemon(config_path: &Path, sock_path: &Path) -> i32 {
                     if let Ok(omci) = parse_omci_export_file(omci_path) {
                         let digest = OmciSyncDigest::from_export(&omci);
                         let changed = last_applied_omci.as_ref() != Some(&digest);
-                        if changed && digest.can_establish_channel(&base_cfg) {
-                            if reload_from_omci_snapshot(&audit) {
-                                last_applied_omci = Some(digest);
-                                if let Ok(_lock) =
-                                    StateLock::acquire(Path::new(&base_cfg.state_dir), STATE_LOCK_WAIT)
-                                {
-                                    let _ = apply_overlay_from_config(config_path);
-                                }
+                        if changed
+                            && digest.can_establish_channel(&base_cfg)
+                            && reload_from_omci_snapshot(&audit)
+                        {
+                            last_applied_omci = Some(digest);
+                            if let Ok(_lock) =
+                                StateLock::acquire(Path::new(&base_cfg.state_dir), STATE_LOCK_WAIT)
+                            {
+                                let _ = apply_overlay_from_config(config_path);
                             }
                         }
                     }

@@ -280,11 +280,11 @@ return view.extend({
 		o.datatype = 'ip6addr';
 
 		o = s.taboption('channel', form.Value, 'ip4table', _('Isolated IPv4 Routing Table'));
-		o.datatype = 'uinteger';
+		o.datatype = 'range(1,252)';
 		o.default = '169';
 
 		o = s.taboption('channel', form.Value, 'ip6table', _('Isolated IPv6 Routing Table'));
-		o.datatype = 'uinteger';
+		o.datatype = 'range(1,252)';
 		o.default = '169';
 
 		o = s.taboption('acs', form.Value, 'acs_url', _('ACS URL'));

@@ -25,7 +25,9 @@ struct FileSig {
     mtime: Option<SystemTime>,
 }
 
-struct AuditFileLock(File);
+struct AuditFileLock {
+    _file: File,
+}
 
 impl AuditFileLock {
     fn acquire(log_path: &Path) -> Option<Self> {
@@ -35,6 +37,7 @@ impl AuditFileLock {
         let lock_path = log_path.with_extension("lock");
         let file = fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .mode(0o600)
@@ -45,7 +48,7 @@ impl AuditFileLock {
             // SAFETY: file owns an open descriptor for the duration of this guard.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
             if rc == 0 {
-                return Some(Self(file));
+                return Some(Self { _file: file });
             }
             if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
                 return None;

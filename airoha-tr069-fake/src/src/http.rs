@@ -669,6 +669,7 @@ pub fn build_digest_authorization(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_digest_authorization_with_body(
     username: &str,
     password: &str,
@@ -1129,6 +1130,7 @@ fn read_conn_req_request(stream: &mut TcpStream, deadline: Instant) -> Option<Co
 
 /// Answers one connection request. Returns true when the peer may send another request
 /// on the same connection, which the stock server allows after its challenge.
+#[allow(clippy::too_many_arguments)]
 fn handle_conn_req(
     stream: &mut TcpStream,
     deadline: Instant,
@@ -1307,7 +1309,7 @@ mod tests {
     #[test]
     fn conn_req_digest_rejects_mismatched_uri() {
         let chal = parse_digest_challenge(
-            "Digest realm="TR069 Client", nonce="abc123", algorithm="MD5"",
+            r#"Digest realm="TR069 Client", nonce="abc123", algorithm="MD5""#,
         )
         .unwrap();
         let hdr = build_digest_authorization("acs", "pw", "GET", "/other", &chal, 1, "");

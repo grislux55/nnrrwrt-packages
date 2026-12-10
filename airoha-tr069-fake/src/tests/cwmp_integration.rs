@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#![allow(clippy::field_reassign_with_default)]
 
 use std::fs;
 use std::io::{Read, Write};
@@ -542,10 +543,7 @@ fn test_end_to_end_cwmp_session_with_mock_acs_digest_and_cookies() {
         for stream in listener.incoming().take(1) {
             let mut stream = stream.unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            loop {
-                let Some((req_hdrs, req_body)) = read_http_request(&mut stream) else {
-                    break;
-                };
+            while let Some((req_hdrs, req_body)) = read_http_request(&mut stream) {
                 if !req_hdrs.to_ascii_lowercase().contains("authorization: digest") {
                     let resp = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"ACS\", qop=\"auth\", nonce=\"n12345\", algorithm=MD5\r\nContent-Length: 0\r\n\r\n";
                     stream.write_all(resp.as_bytes()).unwrap();

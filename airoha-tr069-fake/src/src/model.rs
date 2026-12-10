@@ -14,6 +14,8 @@ use serde_json::json;
 use crate::audit::is_sensitive_param_name;
 use crate::config::{DownloadMapping, FakeConfig};
 
+pub type ParameterAttributeUpdate = (String, Option<u8>, Option<Vec<String>>);
+
 fn default_ptype() -> String {
     "xsd:string".to_owned()
 }
@@ -462,13 +464,8 @@ impl VirtualModel {
             }
         }
         for (k, v) in &self.params {
-            if k.starts_with(prefix) {
-                if next_level {
-                    let tail = &k[prefix.len()..];
-                    if !tail.contains('.') {
-                        entries.insert(k.clone(), v.writable);
-                    }
-                } else {
+            if let Some(tail) = k.strip_prefix(prefix) {
+                if !next_level || !tail.contains('.') {
                     entries.insert(k.clone(), v.writable);
                 }
             }
@@ -578,7 +575,7 @@ impl VirtualModel {
 
     pub fn set_parameter_attributes(
         &mut self,
-        items: &[(String, Option<u8>, Option<Vec<String>>)],
+        items: &[ParameterAttributeUpdate],
     ) -> Result<(), CwmpFault> {
         for (name, notif, _) in items {
             if let Some(n) = notif {
