@@ -7,7 +7,6 @@
 				"file": [ "read" ]
 			},
 			"file": {
-				"/sys/module/airoha_xpon/parameters/dying_gasp": [ "read" ],
 				"/proc/sys/net/ipv4/tcp_available_congestion_control": [ "read" ],
 				"/proc/sys/net/ipv4/tcp_congestion_control": [ "read" ]
 			}

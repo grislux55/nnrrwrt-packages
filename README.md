@@ -38,7 +38,7 @@ Userspace daemon, CLI utility, and LuCI web application feed for [NNRRWrt](https
 
 | Package / 软件包 | Version / 版本 | Directory / 目录 | Purpose / 职责说明 |
 | --- | --- | --- | --- |
-| `luci-app-nnrrwrt-advanced` | 0.1.0 | `luci-app-nnrrwrt-advanced/` | Advanced menu (`admin/advanced`) covering CPU throttling temperature, dying gasp switch, crash record count, TCP congestion control (`nnrrwrt_advanced`), and PPE binding thresholds (`airoha_accel`). Both UCI files and init scripts ship in the NNRRWrt AN7581 base-files / 高级菜单（`admin/advanced`），涵盖 CPU 降频温度、掉电遗言开关、崩溃记录保留数、TCP 拥塞控制（`nnrrwrt_advanced`）与 PPE 绑定门槛（`airoha_accel`）；对应 UCI 文件与启动脚本随 NNRRWrt AN7581 base-files 提供 |
+| `luci-app-nnrrwrt-advanced` | 0.1.0 | `luci-app-nnrrwrt-advanced/` | Advanced menu (`admin/advanced`) covering CPU throttling temperature, TCP congestion control (`nnrrwrt_advanced`), and PPE binding thresholds (`airoha_accel`). The `nnrrwrt_advanced` UCI file and init script ship in the shared NNRRWrt Airoha base-files / 高级菜单（`admin/advanced`），涵盖 CPU 降频温度、TCP 拥塞控制（`nnrrwrt_advanced`）与 PPE 绑定门槛（`airoha_accel`）；`nnrrwrt_advanced` 配置文件与启动脚本随 NNRRWrt Airoha 公共 base-files 提供 |
 
 ## OpenWrt Feed Integration / Feed 接入方式
 
