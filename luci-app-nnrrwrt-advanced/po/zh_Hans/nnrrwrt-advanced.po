@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: luci-app-nnrrwrt-advanced\n"
-"PO-Revision-Date: 2026-11-19 23:55+0800\n"
+"PO-Revision-Date: 2026-12-14 00:00+0800\n"
 "Last-Translator: NNRRWrt Project\n"
 "Language: zh_Hans\n"
 "Language-Team: Chinese (Simplified)\n"
@@ -44,7 +44,7 @@ msgid "Active in the running system"
 msgstr "当前生效算法"
 
 msgid "PPE Binding"
-msgstr "PPE 绑定"
+msgstr "PPE 硬件加速"
 
 msgid "PPE sends a flow to hardware after its packet rate reaches the configured threshold. Lower values offload flows sooner; higher values keep short flows on the CPU."
 msgstr "一条流的包速率达到门槛后，PPE 会把它交给硬件处理。数值越低，流越快进入 PPE；数值越高，短连接会在 CPU 上停留更久。"
@@ -69,3 +69,141 @@ msgstr "L3 路由门槛（pps）"
 
 msgid "Packet rate that moves a routed or NAT flow from software processing to PPE."
 msgstr "路由或 NAT 流量从软件处理进入 PPE 的包速率。"
+
+msgid "Hardware acceleration telemetry"
+msgstr "硬件加速实时状态"
+
+msgid "NPU status"
+msgstr "NPU 状态"
+
+msgid "PPE bound flows"
+msgstr "PPE 绑定流数"
+
+msgid "HQoS client bindings"
+msgstr "客户端限速绑定"
+
+msgid "Unavailable"
+msgstr "不可用"
+
+msgid "WDT resets"
+msgstr "看门狗触发"
+
+msgid "clients"
+msgstr "个终端"
+
+msgid "flows"
+msgstr "条流"
+
+msgid "Selective hardware offload"
+msgstr "选择性硬件卸载"
+
+msgid "Skip PPE hardware flowtable for marked flows, tunnel interfaces, or specific UDP ports so local proxies and VPNs stay on the CPU path while other traffic stays offloaded."
+msgstr "按防火墙标记、隧道接口或指定 UDP 端口跳过 PPE 硬件流表，使本机代理与 VPN 流量保持在 CPU 路径，其余直连流量继续硬件卸载。"
+
+msgid "Enable selective bypass"
+msgstr "启用选择性绕过"
+
+msgid "Bypass fwmark"
+msgstr "绕过防火墙标记"
+
+msgid "Hexadecimal or decimal netfilter mark bitmask (for example 0x100). Flows matching this mask stay in software."
+msgstr "十六进制或十进制 netfilter 标记掩码（如 0x100），命中该掩码的流量保持软件转发。"
+
+msgid "Enter a valid decimal or hexadecimal mark (e.g. 0x100)."
+msgstr "请输入有效的十进制或十六进制标记（例如 0x100）。"
+
+msgid "Bypass interfaces"
+msgstr "绕过接口"
+
+msgid "Interfaces whose ingress or egress traffic bypasses the hardware flowtable (for example wg0, tun0)."
+msgstr "入向或出向流量跳过硬件流表的接口名（例如 wg0、tun0）。"
+
+msgid "Bypass UDP ports"
+msgstr "绕过 UDP 端口"
+
+msgid "Source or destination UDP ports excluded from the hardware flowtable."
+msgstr "不进入硬件流表的源或目的 UDP 端口。"
+
+msgid "Hardware QoS & RX coalescing"
+msgstr "硬件 QoS 与 RX 中断调节"
+
+msgid "Programs QDMA hardware HTB shaping, 8-band ETS priority scheduling, and net_dim adaptive RX interrupt moderation without leaving the PPE fast path."
+msgstr "在不退出 PPE 硬件转发路径的前提下，配置 QDMA 硬件 HTB 整形、8 队列 ETS 优先级调度以及 net_dim 自适应 RX 中断调节。"
+
+msgid "Software SQM is currently active. Disable SQM before enabling QDMA hardware QoS."
+msgstr "当前已启用软件 SQM，启用 QDMA 硬件 QoS 前请先停用 SQM。"
+
+msgid "Enable hardware QoS"
+msgstr "启用硬件 QoS"
+
+msgid "Mutually exclusive with software SQM. Leaves OLT T-CONT allocation untouched on pon0."
+msgstr "与软件 SQM 互斥。在 pon0 上保留 OLT 分配的 T-CONT，仅在其内部执行优先级调度与整形。"
+
+msgid "WAN egress interface"
+msgstr "WAN 出口接口"
+
+msgid "Leave empty to detect from network.wan or pon0."
+msgstr "留空时自动从 network.wan 或 pon0 识别。"
+
+msgid "WAN uplink rate (kbps)"
+msgstr "WAN 上行限速（kbps）"
+
+msgid "0 disables uplink HTB shaping. Maximum 2000000 kbps."
+msgstr "填 0 关闭上行 HTB 整形，上限 2000000 kbps。"
+
+msgid "LAN downlink rate (kbps)"
+msgstr "LAN 下行限速（kbps）"
+
+msgid "0 disables downlink HTB shaping across LAN ports. Maximum 2000000 kbps."
+msgstr "填 0 关闭各 LAN 口下行 HTB 整形，上限 2000000 kbps。"
+
+msgid "Queue scheduler"
+msgstr "队列调度模式"
+
+msgid "ETS (2 strict priority + 6 WRR)"
+msgstr "ETS（2 路严格优先 + 6 路加权轮询）"
+
+msgid "Strict priority (8 bands)"
+msgstr "严格优先级（8 队列 SP）"
+
+msgid "Weighted round-robin (8 bands)"
+msgstr "加权轮询（8 队列 WRR）"
+
+msgid "Adaptive RX coalescing (net_dim)"
+msgstr "自适应 RX 中断合并（net_dim）"
+
+msgid "Keeps 0 us / 1 packet latency at low load and raises hardware RX batching under sustained throughput."
+msgstr "低负载保持 0 us / 1 包零延迟，高吞吐时自动提高硬件 RX 中断合并阈值。"
+
+msgid "Manual RX coalesce time (us)"
+msgstr "手动 RX 中断合并时间（us）"
+
+msgid "Hardware 20 us tick granularity (0 to 5100 us)."
+msgstr "硬件步进 20 us，范围 0 至 5100 us。"
+
+msgid "Manual RX coalesce frames"
+msgstr "手动 RX 中断合并包数"
+
+msgid "Maximum frames buffered before raising an RX interrupt (0 to 255)."
+msgstr "触发 RX 中断前最多合并的数据包数量（0 至 255）。"
+
+msgid "Per-client MAC hardware rate limits"
+msgstr "终端 MAC 硬件双向限速"
+
+msgid "Hardware TRTCM rate limiting on QDMA0 channels 16..31 (downlink) and global shaper meters (uplink). Supports up to 8 active clients."
+msgstr "使用 QDMA0 保留通道 16..31（下行）与全局 TRTCM 令牌桶（上行）执行硬件限速，最多同时生效 8 个终端。"
+
+msgid "Enabled"
+msgstr "启用"
+
+msgid "MAC address"
+msgstr "MAC 地址"
+
+msgid "Uplink (kbps)"
+msgstr "上行限速（kbps）"
+
+msgid "Downlink (kbps)"
+msgstr "下行限速（kbps）"
+
+msgid "Note"
+msgstr "备注"

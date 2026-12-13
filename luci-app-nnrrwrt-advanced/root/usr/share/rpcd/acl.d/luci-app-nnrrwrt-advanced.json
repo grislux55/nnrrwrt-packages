@@ -2,13 +2,17 @@
 	"luci-app-nnrrwrt-advanced": {
 		"description": "Grant access to NNRRWrt advanced settings",
 		"read": {
-			"uci": [ "nnrrwrt_advanced", "airoha_accel" ],
+			"uci": [ "nnrrwrt_advanced", "airoha_accel", "sqm" ],
 			"ubus": {
 				"file": [ "read" ]
 			},
 			"file": {
 				"/proc/sys/net/ipv4/tcp_available_congestion_control": [ "read" ],
-				"/proc/sys/net/ipv4/tcp_congestion_control": [ "read" ]
+				"/proc/sys/net/ipv4/tcp_congestion_control": [ "read" ],
+				"/sys/kernel/debug/ppe/summary": [ "read" ],
+				"/sys/kernel/debug/ppe/qos": [ "read" ],
+				"/sys/kernel/debug/ppe/hqos_clients": [ "read" ],
+				"/sys/kernel/debug/airoha_npu/status": [ "read" ]
 			}
 		},
 		"write": {

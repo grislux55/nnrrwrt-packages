@@ -282,17 +282,42 @@ function makeMockForm() {
 		}
 	};
 }
-await check('nnrrwrt-advanced/ppe.js defaults bind_rate_l3 to 4', () => {
+await check('nnrrwrt-advanced/ppe.js defaults bind_rate_l3 to 4 and exposes hwqos/hqos_client contracts', () => {
 	const mock = makeMockForm();
 	const mod = loadLuciView(
 		'luci-app-nnrrwrt-advanced/htdocs/luci-static/resources/view/nnrrwrt-advanced/ppe.js',
-		[],
+		['parsePpeSummary', 'parseNpuStatus', 'parseHqosClients', 'validateHexMark'],
 		{ form: mock.form }
 	);
-	mod.__luci_view__.render();
+	mod.__luci_view__.render([
+		'total=128 bind=96 unbind=32 fin=0 l2b=12 ipv4=72 ipv6=12 hw_init=1 ppe0_bind=60 ppe1_bind=36 dram_bind=96',
+		'fw_ver=7.3\nmbox_cmds=42 mbox_timeouts=0 mbox_errors=0\nwdt_count=0,0,0,0,0,0,0,0\n',
+		'airoha-hqos-v1 max_clients=8 queues=16 max_rate=2000000 active=2 bindings=14\n'
+	]);
 	assert.equal(mock.options.bind_rate_l3.default, '4');
 	assert.equal(mock.options.bind_rate_l3.placeholder, '4');
 	assert.equal(mock.options.bind_rate_l3.datatype, 'range(1,65535)');
+	assert.equal(mock.options.bypass_mark.default, '0x100');
+	assert.equal(mock.options.wan_uplink_kbps.datatype, 'range(0,2000000)');
+	assert.equal(mock.options.lan_downlink_kbps.datatype, 'range(0,2000000)');
+	assert.equal(mock.options.adaptive_rx.default, '1');
+	assert.equal(mock.options.rx_usecs.datatype, 'range(0,5100)');
+	assert.equal(mock.options.rx_frames.datatype, 'range(0,255)');
+	assert.equal(mock.options.mac.datatype, 'macaddr');
+
+	assert.deepEqual(plain(mod.parsePpeSummary('total=10 bind=8 unbind=2 ppe0_bind=5 ppe1_bind=3 l2b=1 ipv4=6 ipv6=1')), {
+		available: true, total: 10, bind: 8, unbind: 2,
+		ppe0_bind: 5, ppe1_bind: 3, l2b: 1, ipv4: 6, ipv6: 1
+	});
+	assert.deepEqual(plain(mod.parseNpuStatus('fw_ver=1.2\nmbox_cmds=100 mbox_timeouts=1 mbox_errors=2\nwdt_count=0,1,0,0,2,0,0,0\n')), {
+		available: true, fw_ver: '1.2', mbox_cmds: 100, mbox_timeouts: 1, mbox_errors: 2, wdt_total: 3
+	});
+	assert.deepEqual(plain(mod.parseHqosClients('airoha-hqos-v1 max_clients=8 queues=16 max_rate=2000000 active=2 bindings=9\n')), {
+		available: true, active: 2, max_clients: 8, bindings: 9
+	});
+	assert.equal(mod.validateHexMark('selective', '0x100'), true);
+	assert.equal(mod.validateHexMark('selective', '256'), true);
+	assert.notEqual(mod.validateHexMark('selective', 'bad;mark'), true);
 });
 await check('tr069-fake/config.js restricts ip4table and ip6table to range(1,252)', () => {
 	const mock = makeMockForm();
