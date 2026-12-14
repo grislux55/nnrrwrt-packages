@@ -322,6 +322,24 @@ msgstr "LED 指示灯配置"
 msgid "CPU Scaling"
 msgstr "CPU 调频设置"
 
+msgid "Network Acceleration"
+msgstr "网络加速"
+
+msgid "Thermal Control"
+msgstr "温控"
+
+msgid "Configure thermal control"
+msgstr "配置温控策略"
+
+msgid "Throttling threshold: %d °C"
+msgstr "降频阈值：%d °C"
+
+msgid "Configure acceleration"
+msgstr "配置网络加速"
+
+msgid "HW QoS"
+msgstr "硬件 QoS"
+
 msgid "Service Runtime & Navigation"
 msgstr "常驻服务与功能导航"
 

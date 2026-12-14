@@ -1,6 +1,6 @@
 {
 	"luci-app-nnrrwrt-advanced": {
-		"description": "Grant access to NNRRWrt advanced settings",
+		"description": "Grant access to NNRRWrt network acceleration and thermal control",
 		"read": {
 			"uci": [ "nnrrwrt_advanced", "airoha_accel", "sqm" ],
 			"ubus": {
@@ -9,6 +9,14 @@
 			"file": {
 				"/proc/sys/net/ipv4/tcp_available_congestion_control": [ "read" ],
 				"/proc/sys/net/ipv4/tcp_congestion_control": [ "read" ],
+				"/sys/class/thermal/thermal_zone*/type": [ "read" ],
+				"/sys/class/thermal/thermal_zone*/temp": [ "read" ],
+				"/sys/class/thermal/thermal_zone*/trip_point_*_type": [ "read" ],
+				"/sys/class/thermal/thermal_zone*/trip_point_*_temp": [ "read" ],
+				"/sys/devices/virtual/thermal/thermal_zone*/type": [ "read" ],
+				"/sys/devices/virtual/thermal/thermal_zone*/temp": [ "read" ],
+				"/sys/devices/virtual/thermal/thermal_zone*/trip_point_*_type": [ "read" ],
+				"/sys/devices/virtual/thermal/thermal_zone*/trip_point_*_temp": [ "read" ],
 				"/sys/kernel/debug/ppe/summary": [ "read" ],
 				"/sys/kernel/debug/ppe/qos": [ "read" ],
 				"/sys/kernel/debug/ppe/hqos_clients": [ "read" ],

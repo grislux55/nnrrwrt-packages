@@ -34,11 +34,11 @@ Userspace daemon, CLI utility, and LuCI web application feed for [NNRRWrt](https
 | --- | --- | --- | --- |
 | `luci-app-iptv` | 0.1.0 | `luci-app-iptv/` | Dedicated `br-iptv` port bridge and `nftables` bridge forward isolation / IPTV 独立网桥与 `nftables` 桥接转发隔离配置应用 |
 
-### 5. Advanced Settings / 高级设置
+### 5. Network Acceleration & Thermal Control / 网络加速与温控
 
 | Package / 软件包 | Version / 版本 | Directory / 目录 | Purpose / 职责说明 |
 | --- | --- | --- | --- |
-| `luci-app-nnrrwrt-advanced` | 0.1.0 | `luci-app-nnrrwrt-advanced/` | Advanced menu (`admin/advanced`) covering CPU throttling temperature, TCP congestion control (`nnrrwrt_advanced`), and PPE binding thresholds (`airoha_accel`). The `nnrrwrt_advanced` UCI file and init script ship in the shared NNRRWrt Airoha base-files / 高级菜单（`admin/advanced`），涵盖 CPU 降频温度、TCP 拥塞控制（`nnrrwrt_advanced`）与 PPE 绑定门槛（`airoha_accel`）；`nnrrwrt_advanced` 配置文件与启动脚本随 NNRRWrt Airoha 公共 base-files 提供 |
+| `luci-app-nnrrwrt-advanced` | 0.1.0 | `luci-app-nnrrwrt-advanced/` | Network Acceleration (`admin/network/accel`: Hardware Offload, Hardware QoS & per-client MAC rate limits, TCP Congestion) and System Thermal Control (`admin/system/thermal`) backed by `airoha_accel` and `nnrrwrt_advanced` / 网络加速（`admin/network/accel`：硬件卸载、硬件 QoS 与限速、TCP 拥塞控制）与系统温控（`admin/system/thermal`），对应 `airoha_accel` 与 `nnrrwrt_advanced` 配置 |
 
 ## OpenWrt Feed Integration / Feed 接入方式
 

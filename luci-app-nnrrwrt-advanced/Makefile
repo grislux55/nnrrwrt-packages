@@ -2,12 +2,12 @@
 
 include $(TOPDIR)/rules.mk
 
-LUCI_TITLE:=LuCI NNRRWrt advanced settings
+LUCI_TITLE:=LuCI NNRRWrt network acceleration and thermal control
 LUCI_URL:=https://github.com/grislux55/nnrrwrt-packages/tree/main/luci-app-nnrrwrt-advanced
 LUCI_DEPENDS:=+luci-base
 LUCI_PKGARCH:=all
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 PKG_MAINTAINER:=grislux55 <jebchou.hg@gmail.com>
 
 PKG_LICENSE:=Apache-2.0

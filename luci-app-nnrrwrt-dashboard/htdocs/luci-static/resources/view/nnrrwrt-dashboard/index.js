@@ -775,7 +775,11 @@ return view.extend({
 		refs.kernelEl = E('strong', { 'translate': 'no' });
 		refs.uptimeEl = E('strong');
 		refs.thermalValEl = E('strong', { 'translate': 'no' });
-		refs.thermalItemEl = E('span', { 'class': 'nnrrwrt-meta-item', 'hidden': true }, [
+		refs.thermalItemEl = E('a', {
+			'class': 'nnrrwrt-meta-item nnrrwrt-meta-link',
+			'href': L.url('admin/system/thermal'),
+			'hidden': true
+		}, [
 			_('Thermal'), ': ', refs.thermalValEl
 		]);
 
@@ -1072,6 +1076,9 @@ return view.extend({
 		refs.chipFullconeEl = E('span', { 'class': 'nnrrwrt-chip is-active', 'hidden': true }, 'FullCone NAT');
 		refs.chipSteeringEl = E('span', { 'class': 'nnrrwrt-chip is-active', 'hidden': true }, _('Packet Steering'));
 		refs.chipEip93El = E('span', { 'class': 'nnrrwrt-chip is-active', 'translate': 'no', 'hidden': true }, 'EIP-93 Crypto');
+		refs.chipTcpCongEl = E('span', { 'class': 'nnrrwrt-chip is-active', 'translate': 'no', 'hidden': true });
+		refs.chipHwqosEl = E('span', { 'class': 'nnrrwrt-chip is-active', 'hidden': true }, _('HW QoS'));
+		refs.chipRxDimEl = E('span', { 'class': 'nnrrwrt-chip is-active', 'translate': 'no', 'hidden': true }, 'RX DIM');
 
 		refs.cpuValEl = E('span', { 'class': 'nnrrwrt-meter-val' });
 		refs.cpuFillEl = E('div', { 'class': 'nnrrwrt-bar-fill' });
@@ -1099,13 +1106,22 @@ return view.extend({
 				E('div', { 'class': 'nnrrwrt-ppe-box' }, [
 					E('div', { 'class': 'nnrrwrt-ppe-top' }, [
 						refs.ppeHeadlineEl,
-						refs.ppeBreakdownEl
+						E('div', { 'class': 'nnrrwrt-ppe-meta' }, [
+							refs.ppeBreakdownEl,
+							E('a', {
+								'class': 'nnrrwrt-panel-link',
+								'href': L.url('admin/network/accel/offload')
+							}, _('Configure acceleration'))
+						])
 					]),
 					E('div', { 'class': 'nnrrwrt-chip-row' }, [
 						refs.chipOffloadEl,
 						refs.chipFullconeEl,
 						refs.chipSteeringEl,
-						refs.chipEip93El
+						refs.chipEip93El,
+						refs.chipTcpCongEl,
+						refs.chipHwqosEl,
+						refs.chipRxDimEl
 					])
 				]),
 				E('div', { 'class': 'nnrrwrt-meter-list' }, [
@@ -1214,8 +1230,15 @@ return view.extend({
 		if (typeof pon.temp_c === 'number')
 			tempParts.push('BOSA ' + fmtNum(pon.temp_c, 1, 1) + NBSP + '°C');
 		setHidden(refs.thermalItemEl, tempParts.length === 0);
-		if (tempParts.length > 0)
+		if (tempParts.length > 0) {
 			setText(refs.thermalValEl, tempParts.join(' / '));
+			var throttleC = staticData.accel && typeof staticData.accel.throttle_temp_c === 'number'
+				? staticData.accel.throttle_temp_c : null;
+			var thermalTip = throttleC !== null
+				? (_('Throttling threshold: %d °C').format(throttleC) + ' · ' + _('Configure thermal control'))
+				: _('Configure thermal control');
+			setAttr(refs.thermalItemEl, 'title', thermalTip);
+		}
 
 		/* Front-panel LED strip (in-place update) */
 		setHidden(refs.ledStripEl, leds.length === 0);
@@ -1675,6 +1698,16 @@ return view.extend({
 		setHidden(refs.chipSteeringEl, !accel.packet_steering);
 		setHidden(refs.chipEip93El, !accel.eip93);
 
+		var tcpCong = String(accel.tcp_cong || '').trim();
+		var tcpLabel = tcpCong === 'bbr' ? 'TCP BBRv3'
+			: (tcpCong === 'bbr1' ? 'TCP BBRv1'
+			: (tcpCong ? ('TCP ' + tcpCong.toUpperCase()) : ''));
+		setHidden(refs.chipTcpCongEl, !tcpLabel);
+		if (tcpLabel)
+			setText(refs.chipTcpCongEl, tcpLabel);
+		setHidden(refs.chipHwqosEl, !accel.hwqos);
+		setHidden(refs.chipRxDimEl, !accel.adaptive_rx);
+
 		var cpuPct = st.cpuUsage.total;
 		var cpuFreq = fast.cpu_freq || null;
 		var loadArr = Array.isArray(sysinfo.load) ? sysinfo.load : [];
@@ -1769,9 +1802,14 @@ return view.extend({
 			refs.svcKey = svcKey;
 			refs.svcNodes = {};
 			var cards = services.map(function(svc) {
-				var displayName = svc.id === 'leds' ? _('LED Configuration') : svc.name;
-				if (svc.id === 'cpufreq')
-					displayName = _('CPU Scaling');
+				var localizedNames = {
+					leds: _('LED Configuration'),
+					cpufreq: _('CPU Scaling'),
+					accel: _('Network Acceleration'),
+					thermal: _('Thermal Control')
+				};
+				var isLocalized = Object.prototype.hasOwnProperty.call(localizedNames, svc.id);
+				var displayName = isLocalized ? localizedNames[svc.id] : svc.name;
 
 				var dotEl = E('span', { 'class': 'nnrrwrt-svc-dot', 'aria-hidden': 'true' });
 				var stateEl = E('span', { 'class': 'nnrrwrt-svc-state' });
@@ -1783,7 +1821,7 @@ return view.extend({
 						dotEl,
 						E('span', {
 							'class': 'nnrrwrt-svc-name',
-							'translate': (svc.id === 'leds' || svc.id === 'cpufreq') ? null : 'no'
+							'translate': isLocalized ? null : 'no'
 						}, displayName)
 					]),
 					stateEl

@@ -229,6 +229,20 @@
 	font-weight: 500;
 }
 
+.nnrrwrt-meta-link {
+	color: var(--nd-chassis-muted) !important;
+	text-decoration: none !important;
+	border-radius: 4px;
+}
+
+.nnrrwrt-meta-link:hover {
+	text-decoration: underline !important;
+}
+
+.nnrrwrt-meta-link:hover strong {
+	color: var(--nd-rx);
+}
+
 .nnrrwrt-chassis-actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -308,6 +322,7 @@
 .nnrrwrt-pause-btn:focus-visible,
 .nnrrwrt-port-btn:focus-visible,
 .nnrrwrt-svc-item:focus-visible,
+.nnrrwrt-meta-link:focus-visible,
 .nnrrwrt-panel-link:focus-visible,
 .nnrrwrt-inspector-link:focus-visible {
 	outline: 2px solid var(--nd-focus);
@@ -974,6 +989,13 @@
 	align-items: baseline;
 	justify-content: space-between;
 	gap: 0.5rem;
+}
+
+.nnrrwrt-ppe-meta {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.35rem 0.75rem;
 }
 
 .nnrrwrt-ppe-count {

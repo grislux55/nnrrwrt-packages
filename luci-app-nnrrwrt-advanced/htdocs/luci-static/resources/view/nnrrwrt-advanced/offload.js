@@ -86,27 +86,13 @@ function validateHexMark(sectionId, value) {
 	return _('Enter a valid decimal or hexadecimal mark (e.g. 0x100).');
 }
 
-function hasActiveSqm() {
-	var active = false;
-	if (typeof uci.sections !== 'function')
-		return false;
-	try {
-		uci.sections('sqm', 'queue', function(s) {
-			if (s && s.enabled === '1')
-				active = true;
-		});
-	} catch (e) {}
-	return active;
-}
-
 return view.extend({
 	load: function() {
 		return Promise.all([
 			fs.trimmed('/sys/kernel/debug/ppe/summary').catch(function() { return ''; }),
 			fs.trimmed('/sys/kernel/debug/airoha_npu/status').catch(function() { return ''; }),
 			fs.trimmed('/sys/kernel/debug/ppe/hqos_clients').catch(function() { return ''; }),
-			uci.load('airoha_accel').catch(function() {}),
-			uci.load('sqm').catch(function() {})
+			uci.load('airoha_accel').catch(function() {})
 		]);
 	},
 
@@ -115,10 +101,9 @@ return view.extend({
 		var ppeSum = parsePpeSummary(list[0]);
 		var npuStat = parseNpuStatus(list[1]);
 		var hqosStat = parseHqosClients(list[2]);
-		var sqmActive = hasActiveSqm();
 		var m, s, o;
 
-		m = new form.Map('airoha_accel', _('PPE Binding'),
+		m = new form.Map('airoha_accel', _('Hardware Offload'),
 			_('PPE sends a flow to hardware after its packet rate reaches the configured threshold. Lower values offload flows sooner; higher values keep short flows on the CPU.'));
 
 		if (ppeSum.available || npuStat.available || hqosStat.available) {
@@ -212,94 +197,6 @@ return view.extend({
 			_('Source or destination UDP ports excluded from the hardware flowtable.'));
 		o.datatype = 'port';
 		o.depends('enabled', '1');
-
-		/* 3. Hardware QoS & Adaptive RX Coalescing */
-		var hwqosDesc = _('Programs QDMA hardware HTB shaping, 8-band ETS priority scheduling, and net_dim adaptive RX interrupt moderation without leaving the PPE fast path.');
-		if (sqmActive)
-			hwqosDesc += ' ' + _('Software SQM is currently active. Disable SQM before enabling QDMA hardware QoS.');
-
-		s = m.section(form.NamedSection, 'hwqos', 'qos', _('Hardware QoS & RX coalescing'), hwqosDesc);
-		s.anonymous = true;
-		s.addremove = false;
-
-		o = s.option(form.Flag, 'enabled', _('Enable hardware QoS'),
-			_('Mutually exclusive with software SQM. Leaves OLT T-CONT allocation untouched on pon0.'));
-		o.default = '0';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'wan_ifname', _('WAN egress interface'),
-			_('Leave empty to detect from network.wan or pon0.'));
-		o.placeholder = 'pon0';
-		o.depends('enabled', '1');
-
-		o = s.option(form.Value, 'wan_uplink_kbps', _('WAN uplink rate (kbps)'),
-			_('0 disables uplink HTB shaping. Maximum 2000000 kbps.'));
-		o.default = '0';
-		o.placeholder = '0';
-		o.datatype = 'range(0,2000000)';
-		o.depends('enabled', '1');
-
-		o = s.option(form.Value, 'lan_downlink_kbps', _('LAN downlink rate (kbps)'),
-			_('0 disables downlink HTB shaping across LAN ports. Maximum 2000000 kbps.'));
-		o.default = '0';
-		o.placeholder = '0';
-		o.datatype = 'range(0,2000000)';
-		o.depends('enabled', '1');
-
-		o = s.option(form.ListValue, 'sched_mode', _('Queue scheduler'));
-		o.value('ets', _('ETS (2 strict priority + 6 WRR)'));
-		o.value('sp', _('Strict priority (8 bands)'));
-		o.value('wrr', _('Weighted round-robin (8 bands)'));
-		o.default = 'ets';
-		o.depends('enabled', '1');
-
-		o = s.option(form.Flag, 'adaptive_rx', _('Adaptive RX coalescing (net_dim)'),
-			_('Keeps 0 us / 1 packet latency at low load and raises hardware RX batching under sustained throughput.'));
-		o.default = '1';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'rx_usecs', _('Manual RX coalesce time (us)'),
-			_('Hardware 20 us tick granularity (0 to 5100 us).'));
-		o.default = '0';
-		o.placeholder = '0';
-		o.datatype = 'range(0,5100)';
-		o.depends('adaptive_rx', '0');
-
-		o = s.option(form.Value, 'rx_frames', _('Manual RX coalesce frames'),
-			_('Maximum frames buffered before raising an RX interrupt (0 to 255).'));
-		o.default = '1';
-		o.placeholder = '1';
-		o.datatype = 'range(0,255)';
-		o.depends('adaptive_rx', '0');
-
-		/* 4. Per-Client MAC Hardware Rate Limits */
-		s = m.section(form.TypedSection, 'hqos_client', _('Per-client MAC hardware rate limits'),
-			_('Hardware TRTCM rate limiting on QDMA0 channels 16..31 (downlink) and global shaper meters (uplink). Supports up to 8 active clients.'));
-		s.anonymous = true;
-		s.addremove = true;
-		s.template = 'cbi/tblsection';
-
-		o = s.option(form.Flag, 'enabled', _('Enabled'));
-		o.default = '1';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'mac', _('MAC address'));
-		o.datatype = 'macaddr';
-		o.placeholder = '00:11:22:33:44:55';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'up_kbps', _('Uplink (kbps)'));
-		o.datatype = 'range(0,2000000)';
-		o.default = '0';
-		o.placeholder = '50000';
-
-		o = s.option(form.Value, 'down_kbps', _('Downlink (kbps)'));
-		o.datatype = 'range(0,2000000)';
-		o.default = '0';
-		o.placeholder = '200000';
-
-		o = s.option(form.Value, 'comment', _('Note'));
-		o.placeholder = 'NAS';
 
 		return m.render();
 	}

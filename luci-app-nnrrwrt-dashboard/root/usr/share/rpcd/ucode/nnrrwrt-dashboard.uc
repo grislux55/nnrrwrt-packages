@@ -325,13 +325,42 @@ function readAccelStatic(uci_ctx) {
 	let eip93 = index(crypto_raw, 'eip93') >= 0;
 	let devcrypto = stat('/dev/crypto') != null;
 
+	let tcp_cong = readTrim('/proc/sys/net/ipv4/tcp_congestion_control');
+	let hwqos = false;
+	let adaptive_rx = false;
+	let selective_offload = false;
+	if (access('/etc/config/airoha_accel', 'r')) {
+		uci_ctx.load('airoha_accel');
+		hwqos = (uci_ctx.get('airoha_accel', 'hwqos', 'enabled') == '1');
+		adaptive_rx = (uci_ctx.get('airoha_accel', 'hwqos', 'adaptive_rx') != '0');
+		selective_offload = (uci_ctx.get('airoha_accel', 'selective', 'enabled') == '1');
+	}
+
+	let throttle_temp_c = null;
+	if (access('/etc/config/nnrrwrt_advanced', 'r')) {
+		uci_ctx.load('nnrrwrt_advanced');
+		let tt = +(uci_ctx.get('nnrrwrt_advanced', 'main', 'throttle_temp') || 0);
+		if (tt >= 60 && tt <= 110)
+			throttle_temp_c = tt;
+	}
+	if (throttle_temp_c == null) {
+		let trip_milli = readNumber('/sys/class/thermal/thermal_zone0/trip_point_0_temp');
+		if (trip_milli != null && trip_milli > 0)
+			throttle_temp_c = int(trip_milli / 1000);
+	}
+
 	return {
 		sw_offload,
 		hw_offload,
 		fullcone,
 		packet_steering,
 		eip93,
-		devcrypto
+		devcrypto,
+		tcp_cong,
+		hwqos,
+		adaptive_rx,
+		selective_offload,
+		throttle_temp_c
 	};
 }
 
@@ -541,9 +570,33 @@ function readServicesConfig(uci_ctx) {
 		let en = initEnabled('firewall');
 		push(items, {
 			id: 'firewall',
-			name: 'fw4 / PPE',
+			name: 'Firewall (fw4)',
 			static_state: en ? 'active' : 'standby',
 			path: 'admin/network/firewall'
+		});
+	}
+
+	if (access('/etc/config/airoha_accel', 'r') || access('/etc/init.d/airoha_accel', 'x')) {
+		let accel_en = false;
+		if (access('/etc/config/firewall', 'r')) {
+			uci_ctx.load('firewall');
+			uci_ctx.foreach('firewall', 'defaults', function(s) {
+				if (s.flow_offloading == '1' && s.flow_offloading_hw == '1')
+					accel_en = true;
+			});
+		}
+		if (!accel_en && access('/etc/config/airoha_accel', 'r')) {
+			uci_ctx.load('airoha_accel');
+			if (uci_ctx.get('airoha_accel', 'ppe', 'enabled') == '1' ||
+			    uci_ctx.get('airoha_accel', 'hwqos', 'enabled') == '1' ||
+			    uci_ctx.get('airoha_accel', 'selective', 'enabled') == '1')
+				accel_en = true;
+		}
+		push(items, {
+			id: 'accel',
+			name: 'Network Acceleration',
+			static_state: accel_en ? 'active' : 'standby',
+			path: 'admin/network/accel/offload'
 		});
 	}
 
@@ -668,6 +721,15 @@ function readServicesConfig(uci_ctx) {
 			name: 'CPU Freq',
 			static_state: en ? 'active' : 'standby',
 			path: 'admin/system/cpufreq'
+		});
+	}
+
+	if (access('/etc/config/nnrrwrt_advanced', 'r') || access('/etc/init.d/nnrrwrt_advanced', 'x')) {
+		push(items, {
+			id: 'thermal',
+			name: 'Thermal Control',
+			static_state: 'active',
+			path: 'admin/system/thermal'
 		});
 	}
 

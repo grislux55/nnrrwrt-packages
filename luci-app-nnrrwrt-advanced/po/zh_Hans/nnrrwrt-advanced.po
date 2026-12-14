@@ -10,20 +10,41 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-msgid "Advanced"
-msgstr "高级"
+msgid "Network Acceleration"
+msgstr "网络加速"
 
-msgid "Settings"
-msgstr "设置"
+msgid "Hardware Offload"
+msgstr "硬件卸载"
 
-msgid "Settings of NNRRWrt features that the other configuration pages do not cover. Each tab states when a change takes effect."
-msgstr "其他配置页面未涵盖的 NNRRWrt 功能设置。各选项卡说明修改的生效时间。"
+msgid "Hardware QoS"
+msgstr "硬件 QoS 与限速"
+
+msgid "TCP Congestion"
+msgstr "TCP 拥塞控制"
 
 msgid "Thermal"
 msgstr "温控"
 
-msgid "TCP congestion"
-msgstr "TCP 拥塞控制"
+msgid "Configure CPU passive thermal throttling thresholds for AN7581 thermal zones. Changes take effect immediately and persist across reboots."
+msgstr "配置 AN7581 温控区的 CPU 被动降频温度阈值，修改立即生效并在重启后持久保留。"
+
+msgid "Thermal status"
+msgstr "当前温区状态"
+
+msgid "Thermal zone"
+msgstr "温控区"
+
+msgid "Current temperature"
+msgstr "当前温度"
+
+msgid "Active throttling"
+msgstr "生效降频点"
+
+msgid "Critical shutdown"
+msgstr "关机温度"
+
+msgid "Thermal throttling"
+msgstr "降频策略"
 
 msgid "Throttling temperature (°C)"
 msgstr "降频温度（°C）"
@@ -34,6 +55,9 @@ msgstr "温度达到此值后仍在上升时，CPU 频率上限每秒收紧一�
 msgid "Unknown"
 msgstr "未知"
 
+msgid "Select the Linux TCP congestion control algorithm written to /proc/sys/net/ipv4/tcp_congestion_control at start and reload."
+msgstr "选择启动与重载时写入 /proc/sys/net/ipv4/tcp_congestion_control 的 Linux TCP 拥塞控制算法。"
+
 msgid "TCP congestion control"
 msgstr "TCP 拥塞控制算法"
 
@@ -42,9 +66,6 @@ msgstr "启动和重载时写入 /proc/sys/net/ipv4/tcp_congestion_control 的�
 
 msgid "Active in the running system"
 msgstr "当前生效算法"
-
-msgid "PPE Binding"
-msgstr "PPE 硬件加速"
 
 msgid "PPE sends a flow to hardware after its packet rate reaches the configured threshold. Lower values offload flows sooner; higher values keep short flows on the CPU."
 msgstr "一条流的包速率达到门槛后，PPE 会把它交给硬件处理。数值越低，流越快进入 PPE；数值越高，短连接会在 CPU 上停留更久。"
@@ -81,9 +102,6 @@ msgstr "PPE 绑定流数"
 
 msgid "HQoS client bindings"
 msgstr "客户端限速绑定"
-
-msgid "Unavailable"
-msgstr "不可用"
 
 msgid "WDT resets"
 msgstr "看门狗触发"
@@ -123,6 +141,9 @@ msgstr "绕过 UDP 端口"
 
 msgid "Source or destination UDP ports excluded from the hardware flowtable."
 msgstr "不进入硬件流表的源或目的 UDP 端口。"
+
+msgid "Configure QDMA hardware traffic shaping, queue scheduling, adaptive RX interrupt coalescing, and per-client MAC rate limits without leaving the PPE fast path."
+msgstr "在不退出 PPE 硬件转发路径的前提下，配置 QDMA 硬件流量整形、队列调度、自适应 RX 中断调节与终端 MAC 双向限速。"
 
 msgid "Hardware QoS & RX coalescing"
 msgstr "硬件 QoS 与 RX 中断调节"
