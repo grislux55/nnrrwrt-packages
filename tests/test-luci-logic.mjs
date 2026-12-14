@@ -337,4 +337,13 @@ await check('tr069-fake/config.js restricts ip4table and ip6table to range(1,252
 	});
 });
 
+await check('nnrrwrt-dashboard.uc avoids NUL escapes in ucode regex literals', () => {
+	const src = fs.readFileSync(
+		path.join(REPO_ROOT, 'luci-app-nnrrwrt-dashboard/root/usr/share/rpcd/ucode/nnrrwrt-dashboard.uc'),
+		'utf8'
+	);
+	assert.equal(/\/[^\/\n]*(?:\\0|\\x00)[^\/\n]*\//.test(src), false);
+	assert.ok(src.includes("join('', split(content, chr(0)))"));
+});
+
 console.log(`ALL ${checks} LUCI JS CHECKS PASSED`);

@@ -10,7 +10,7 @@ function readTrim(path) {
 	let content = readfile(path);
 	if (content == null)
 		return null;
-	return trim(replace(content, /\0/g, ''));
+	return trim(join('', split(content, chr(0))));
 }
 
 function readNumber(path) {
