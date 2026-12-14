@@ -774,17 +774,67 @@ function readThermalZones() {
 	};
 }
 
+let _variant_cache = null;
+let _pon_cfg_cache = { sig: null, cfg: null };
+let _svc_cache = { sig: null, items: null };
+
+const _SVC_SIG_PATHS = [
+	'/etc/config/firewall',
+	'/etc/config/airoha_accel',
+	'/etc/config/iptv',
+	'/etc/config/tr069_fake',
+	'/etc/config/tailscale',
+	'/etc/config/ddns',
+	'/etc/config/sqm',
+	'/etc/config/ksmbd',
+	'/var/run/config/ksmbd',
+	'/etc/rc.d'
+];
+
+function pathsSignature(paths) {
+	let parts = [];
+	for (let p in paths) {
+		let st = stat(p);
+		push(parts, st ? (st.mtime + ':' + st.size + ':' + st.inode) : '-');
+	}
+	return join('|', parts);
+}
+
+function getCachedVariant() {
+	if (_variant_cache == null)
+		_variant_cache = readTrim('/proc/device-tree/variant') || 'standard';
+	return _variant_cache;
+}
+
+function getCachedPonConfig() {
+	let sig = pathsSignature([ '/etc/config/pon' ]);
+	if (_pon_cfg_cache.sig !== sig) {
+		let uci_ctx = cursor();
+		_pon_cfg_cache = { sig, cfg: readPonConfig(uci_ctx) };
+	}
+	return _pon_cfg_cache.cfg;
+}
+
+function getCachedServicesConfig() {
+	let sig = pathsSignature(_SVC_SIG_PATHS);
+	if (_svc_cache.sig !== sig) {
+		let uci_ctx = cursor();
+		_svc_cache = { sig, items: readServicesConfig(uci_ctx) };
+	}
+	return _svc_cache.items;
+}
+
 const methods = {
 	get_static: {
 		call: function() {
 			let uci_ctx = cursor();
-			let variant = readTrim('/proc/device-tree/variant') || 'standard';
+			let variant = getCachedVariant();
 
 			return {
 				variant,
 				storage: readStorage(),
 				ubi: readUbiHealth(),
-				pon_config: readPonConfig(uci_ctx),
+				pon_config: getCachedPonConfig(),
 				accel: readAccelStatic(uci_ctx)
 			};
 		}
@@ -792,14 +842,13 @@ const methods = {
 
 	get_fast: {
 		call: function() {
-			let uci_ctx = cursor();
 			let uptime_raw = readTrim('/proc/uptime') || '0 0';
 			let uptime_sec = +(split(uptime_raw, /\s+/)[0] || 0);
 			let ts_ms = int(uptime_sec * 1000);
-			let variant = readTrim('/proc/device-tree/variant') || 'standard';
+			let variant = getCachedVariant();
 			let therm = readThermalZones();
 
-			let pon_cfg = readPonConfig(uci_ctx);
+			let pon_cfg = getCachedPonConfig();
 			let pon_dev = (pon_cfg && pon_cfg.device) || 'pon0';
 
 			let port_specs = [
@@ -830,7 +879,7 @@ const methods = {
 				usb: readUsbPorts(),
 				leds: readLeds(),
 				ppe: readPpe(),
-				services: readServicesConfig(uci_ctx)
+				services: getCachedServicesConfig()
 			};
 		}
 	}
