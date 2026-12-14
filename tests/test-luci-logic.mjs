@@ -249,6 +249,7 @@ await check('dashboard/index.js evalPonLedState honors configured PON device nam
 // 3. luci-app-nnrrwrt-advanced (offload/qos/tcp/thermal) & luci-app-tr069-fake form contracts
 function makeMockForm() {
 	const options = {};
+	const sections = [];
 	function Section() {}
 	Section.prototype.option = function(_cls, name) {
 		const opt = {
@@ -265,14 +266,19 @@ function makeMockForm() {
 		return this.option(_cls, name);
 	};
 	function Map() {}
-	Map.prototype.section = function() { return new Section(); };
+	Map.prototype.section = function(cls, name) {
+		sections.push({ cls, name });
+		return new Section();
+	};
 	Map.prototype.render = function() { return Promise.resolve(makeFakeElement('div')); };
 	return {
 		options,
+		sections,
 		form: {
 			Map,
-			NamedSection: function() {},
-			TypedSection: function() {},
+			NamedSection: function NamedSection() {},
+			TypedSection: function TypedSection() {},
+			TableSection: function TableSection() {},
 			Flag: function() {},
 			Value: function() {},
 			ListValue: function() {},
@@ -297,6 +303,9 @@ await check('nnrrwrt-advanced/offload.js defaults bind_rate_l3 to 4 and parses t
 	assert.equal(mock.options.bind_rate_l3.default, '4');
 	assert.equal(mock.options.bind_rate_l3.placeholder, '4');
 	assert.equal(mock.options.bind_rate_l3.datatype, 'range(1,65535)');
+	assert.equal(mock.options.adaptive_rx.default, '1');
+	assert.equal(mock.options.rx_usecs.datatype, 'range(0,5100)');
+	assert.equal(mock.options.rx_frames.datatype, 'range(0,255)');
 	assert.equal(mock.options.bypass_mark.default, '0x100');
 
 	assert.deepEqual(plain(mod.parsePpeSummary('total=10 bind=8 unbind=2 ppe0_bind=5 ppe1_bind=3 l2b=1 ipv4=6 ipv6=1')), {
@@ -313,7 +322,7 @@ await check('nnrrwrt-advanced/offload.js defaults bind_rate_l3 to 4 and parses t
 	assert.equal(mod.validateHexMark('selective', '256'), true);
 	assert.notEqual(mod.validateHexMark('selective', 'bad;mark'), true);
 });
-await check('nnrrwrt-advanced/qos.js exposes hwqos, adaptive_rx, and hqos_client contracts', () => {
+await check('nnrrwrt-advanced/qos.js exposes hwqos and TableSection hqos_client contracts', () => {
 	const mock = makeMockForm();
 	const mod = loadLuciView(
 		'luci-app-nnrrwrt-advanced/htdocs/luci-static/resources/view/nnrrwrt-advanced/qos.js',
@@ -323,10 +332,9 @@ await check('nnrrwrt-advanced/qos.js exposes hwqos, adaptive_rx, and hqos_client
 	mod.__luci_view__.render([]);
 	assert.equal(mock.options.wan_uplink_kbps.datatype, 'range(0,2000000)');
 	assert.equal(mock.options.lan_downlink_kbps.datatype, 'range(0,2000000)');
-	assert.equal(mock.options.adaptive_rx.default, '1');
-	assert.equal(mock.options.rx_usecs.datatype, 'range(0,5100)');
-	assert.equal(mock.options.rx_frames.datatype, 'range(0,255)');
 	assert.equal(mock.options.mac.datatype, 'macaddr');
+	const clientSec = mock.sections.find((s) => s.name === 'hqos_client');
+	assert.equal(clientSec.cls, mock.form.TableSection);
 });
 await check('nnrrwrt-advanced/tcp.js defaults tcp_congestion_control to bbr', () => {
 	const mock = makeMockForm();
@@ -337,7 +345,7 @@ await check('nnrrwrt-advanced/tcp.js defaults tcp_congestion_control to bbr', ()
 	);
 	mod.__luci_view__.render(['reno bbr1 cubic bbr', 'bbr']);
 	assert.equal(mock.options.tcp_congestion_control.default, 'bbr');
-	assert.equal(mock.options._tcp_cong_running.cfgvalue(), 'bbr');
+	assert.equal(mock.options._tcp_cong_running.cfgvalue(), 'bbr (BBRv3)');
 });
 await check('nnrrwrt-advanced/thermal.js parses thermal zones and constrains throttle_temp to 60..110', () => {
 	const mock = makeMockForm();
@@ -361,18 +369,26 @@ await check('nnrrwrt-advanced/thermal.js parses thermal zones and constrains thr
 	assert.equal(mock.options.throttle_temp.default, '95');
 	assert.equal(mock.options.throttle_temp.datatype, 'range(60,110)');
 });
-await check('luci-app-nnrrwrt-advanced menu places Thermal under System and Network Acceleration under Network', () => {
+await check('luci-app-nnrrwrt-advanced menus place Thermal under System, QoS unified under Network/sqm, and Acceleration under Network/accel', () => {
 	const menu = JSON.parse(fs.readFileSync(
 		path.join(REPO_ROOT, 'luci-app-nnrrwrt-advanced/root/usr/share/luci/menu.d/luci-app-nnrrwrt-advanced.json'),
 		'utf8'
 	));
 	assert.equal(menu['admin/advanced'], undefined);
+	assert.equal(menu['admin/system/thermal'].title, 'Thermal Control');
 	assert.equal(menu['admin/system/thermal'].order, 65);
 	assert.equal(menu['admin/system/thermal'].action.path, 'nnrrwrt-advanced/thermal');
 	assert.equal(menu['admin/network/accel'].order, 61);
 	assert.equal(menu['admin/network/accel/offload'].action.path, 'nnrrwrt-advanced/offload');
-	assert.equal(menu['admin/network/accel/qos'].action.path, 'nnrrwrt-advanced/qos');
 	assert.equal(menu['admin/network/accel/tcp'].action.path, 'nnrrwrt-advanced/tcp');
+	const qosMenu = JSON.parse(fs.readFileSync(
+		path.join(REPO_ROOT, 'luci-app-nnrrwrt-advanced/root/usr/share/luci/menu.d/zz-luci-app-nnrrwrt-qos.json'),
+		'utf8'
+	));
+	assert.equal(qosMenu['admin/network/sqm'].order, 59);
+	assert.equal(qosMenu['admin/network/sqm'].action.type, 'firstchild');
+	assert.equal(qosMenu['admin/network/sqm/hardware'].action.path, 'nnrrwrt-advanced/qos');
+	assert.equal(qosMenu['admin/network/sqm/software'].action.path, 'network/sqm');
 	const acl = JSON.parse(fs.readFileSync(
 		path.join(REPO_ROOT, 'luci-app-nnrrwrt-advanced/root/usr/share/rpcd/acl.d/luci-app-nnrrwrt-advanced.json'),
 		'utf8'

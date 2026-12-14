@@ -50,13 +50,13 @@
 	--nd-jack-usb-off: #94a3b8;
 	--nd-inspector-bg: var(--nd-surface-muted);
 	--nd-inspector-code: var(--nd-rx);
-	--nd-sans: "Google Sans", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-	--nd-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", Menlo, monospace;
+	--nd-sans: var(--font-family-sans-serif, inherit);
+	--nd-mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, "Microsoft YaHei", "PingFang SC", sans-serif;
 	display: flex;
 	flex-direction: column;
 	gap: 1.125rem;
 	padding-bottom: 1.5rem;
-	font-family: var(--nd-sans);
+	font-family: inherit;
 	color: var(--nd-text);
 	font-variant-numeric: tabular-nums;
 }
@@ -200,7 +200,6 @@
 	border: 0;
 	border-radius: 0;
 	box-shadow: none;
-	letter-spacing: -0.01em;
 	text-wrap: balance;
 }
 
@@ -680,7 +679,8 @@
 .nnrrwrt-panel {
 	background: var(--nd-surface);
 	border: 1px solid var(--nd-border);
-	border-radius: 8px;
+	border-radius: var(--radius-card, 8px);
+	box-shadow: var(--section-shadow, 0 4px 16px rgba(15, 23, 42, 0.06));
 	display: flex;
 	flex-direction: column;
 	min-width: 0;

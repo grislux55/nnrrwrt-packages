@@ -325,6 +325,9 @@ msgstr "CPU 调频设置"
 msgid "Network Acceleration"
 msgstr "网络加速"
 
+msgid "QoS & Rate Limit"
+msgstr "QoS 与限速"
+
 msgid "Thermal Control"
 msgstr "温控"
 

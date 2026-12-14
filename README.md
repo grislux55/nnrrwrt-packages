@@ -38,7 +38,7 @@ Userspace daemon, CLI utility, and LuCI web application feed for [NNRRWrt](https
 
 | Package / 软件包 | Version / 版本 | Directory / 目录 | Purpose / 职责说明 |
 | --- | --- | --- | --- |
-| `luci-app-nnrrwrt-advanced` | 0.1.0 | `luci-app-nnrrwrt-advanced/` | Network Acceleration (`admin/network/accel`: Hardware Offload, Hardware QoS & per-client MAC rate limits, TCP Congestion) and System Thermal Control (`admin/system/thermal`) backed by `airoha_accel` and `nnrrwrt_advanced` / 网络加速（`admin/network/accel`：硬件卸载、硬件 QoS 与限速、TCP 拥塞控制）与系统温控（`admin/system/thermal`），对应 `airoha_accel` 与 `nnrrwrt_advanced` 配置 |
+| `luci-app-nnrrwrt-advanced` | 0.1.0 | `luci-app-nnrrwrt-advanced/` | Network Acceleration (`admin/network/accel`: Hardware Offload, RX coalescing, TCP Congestion), unified QoS & Rate Limit (`admin/network/sqm`: Hardware QoS & MAC limits + Software SQM), and System Thermal Control (`admin/system/thermal`) backed by `airoha_accel`, `nnrrwrt_advanced`, and `sqm` / 网络加速（`admin/network/accel`：硬件卸载、RX 中断调节、TCP 拥塞控制）、统一 QoS 与限速（`admin/network/sqm`：硬件 QoS 与终端限速 + 软件 SQM）与系统温控（`admin/system/thermal`） |
 
 ## OpenWrt Feed Integration / Feed 接入方式
 

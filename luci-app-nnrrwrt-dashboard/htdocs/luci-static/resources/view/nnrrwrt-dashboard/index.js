@@ -918,10 +918,10 @@ return view.extend({
 			refs.scopeUpLine
 		]);
 
-		refs.wan4El = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
-		refs.wan6El = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
-		refs.dnsEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
-		refs.lanCtEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+		refs.wan4El = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
+		refs.wan6El = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
+		refs.dnsEl = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
+		refs.lanCtEl = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
 
 		var trafficPanel = E('section', { 'class': 'nnrrwrt-panel' }, [
 			E('div', { 'class': 'nnrrwrt-panel-head' }, [
@@ -954,9 +954,7 @@ return view.extend({
 						])
 					]),
 					E('span', { 'class': 'nnrrwrt-badge' }, [
-						refs.scopeDevEl,
-						': ',
-						refs.scopeModeEl
+						E('span', {}, [ refs.scopeDevEl, ': ', refs.scopeModeEl ])
 					])
 				]),
 				E('div', { 'class': 'nnrrwrt-scope-wrap' }, [
@@ -1002,8 +1000,8 @@ return view.extend({
 		refs.opticMarkerEl = E('span', { 'class': 'nnrrwrt-window-marker', 'hidden': true });
 		refs.opticModeEl = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
 		refs.opticAuthEl = E('span', { 'class': 'nnrrwrt-kv-val' });
-		refs.opticOltEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
-		refs.opticVlanEl = E('span', { 'class': 'nnrrwrt-kv-val is-mono', 'translate': 'no' });
+		refs.opticOltEl = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
+		refs.opticVlanEl = E('span', { 'class': 'nnrrwrt-kv-val', 'translate': 'no' });
 
 		refs.opticsLiveEl = E('div', { 'style': 'display:flex;flex-direction:column;gap:1rem;flex:1' }, [
 			E('div', { 'class': 'nnrrwrt-optics-metrics' }, [
@@ -1806,6 +1804,8 @@ return view.extend({
 					leds: _('LED Configuration'),
 					cpufreq: _('CPU Scaling'),
 					accel: _('Network Acceleration'),
+					qos: _('QoS & Rate Limit'),
+					sqm: _('QoS & Rate Limit'),
 					thermal: _('Thermal Control')
 				};
 				var isLocalized = Object.prototype.hasOwnProperty.call(localizedNames, svc.id);

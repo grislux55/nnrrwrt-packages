@@ -2,8 +2,41 @@
 
 'use strict';
 'require form';
+'require fs';
 'require uci';
 'require view';
+
+function parseKvLine(text) {
+	var out = {};
+	String(text || '').trim().split(/\s+/).forEach(function(tok) {
+		var idx = tok.indexOf('=');
+		if (idx > 0)
+			out[tok.slice(0, idx)] = tok.slice(idx + 1);
+	});
+	return out;
+}
+
+function parseHqosClients(text) {
+	var res = {
+		available: false,
+		active: 0,
+		max_clients: 8,
+		bindings: 0
+	};
+	var lines = String(text || '').split(/\r?\n/).filter(function(l) {
+		return l.trim().length > 0;
+	});
+	if (!lines.length)
+		return res;
+	var kv = parseKvLine(lines[0]);
+	if (Object.keys(kv).length > 0) {
+		res.available = true;
+		res.active = parseInt(kv.active, 10) || 0;
+		res.max_clients = parseInt(kv.max_clients, 10) || 8;
+		res.bindings = parseInt(kv.bindings, 10) || 0;
+	}
+	return res;
+}
 
 function hasActiveSqm() {
 	var active = false;
@@ -18,27 +51,82 @@ function hasActiveSqm() {
 	return active;
 }
 
+function hasActiveHwqos() {
+	if (typeof uci.get !== 'function')
+		return false;
+	try {
+		return uci.get('airoha_accel', 'hwqos', 'enabled') === '1';
+	} catch (e) {
+		return false;
+	}
+}
+
+function insertStatusSection(mapNode, sectionNode) {
+	if (!mapNode || !sectionNode || typeof mapNode.querySelector !== 'function')
+		return mapNode;
+	var descrEl = mapNode.querySelector('.cbi-map-descr');
+	if (descrEl && descrEl.nextSibling)
+		mapNode.insertBefore(sectionNode, descrEl.nextSibling);
+	else
+		mapNode.appendChild(sectionNode);
+	return mapNode;
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
+			fs.trimmed('/sys/kernel/debug/ppe/hqos_clients').catch(function() { return ''; }),
 			uci.load('airoha_accel').catch(function() {}),
 			uci.load('sqm').catch(function() {})
 		]);
 	},
 
-	render: function() {
+	render: function(data) {
+		var list = Array.isArray(data) ? data : [];
+		var hqosStat = parseHqosClients(list[0]);
 		var sqmActive = hasActiveSqm();
+		var hwqosActive = hasActiveHwqos();
+		var modeText;
 		var m, s, o;
 
-		m = new form.Map('airoha_accel', _('Hardware QoS'),
-			_('Configure QDMA hardware traffic shaping, queue scheduling, adaptive RX interrupt coalescing, and per-client MAC rate limits without leaving the PPE fast path.'));
+		if (sqmActive && hwqosActive)
+			modeText = _('Conflict: software SQM is active; hardware QoS and MAC rate limits are skipped');
+		else if (sqmActive)
+			modeText = _('Software QoS (SQM) active');
+		else if (hwqosActive)
+			modeText = _('Hardware QoS enabled');
+		else
+			modeText = _('Disabled (hardware fast path passthrough)');
 
-		/* 1. Hardware QoS & Adaptive RX Coalescing */
-		var hwqosDesc = _('Programs QDMA hardware HTB shaping, 8-band ETS priority scheduling, and net_dim adaptive RX interrupt moderation without leaving the PPE fast path.');
+		var statusRows = [
+			E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '33%' }, _('Active QoS mode')),
+				E('td', { 'class': 'td left' }, modeText)
+			])
+		];
+		if (hqosStat.available) {
+			statusRows.push(E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '33%' }, _('HQoS client bindings')),
+				E('td', { 'class': 'td left' },
+					hqosStat.active + ' / ' + hqosStat.max_clients + ' ' +
+					_('clients') + ' · ' + hqosStat.bindings + ' ' + _('flows'))
+			]));
+		}
+
+		var statusSection = E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('QoS status')),
+			E('table', { 'class': 'table' }, statusRows)
+		]);
+
+		m = new form.Map('airoha_accel', _('Hardware QoS & Rate Limit'),
+			_('Configure QDMA hardware traffic shaping, queue scheduling, and per-client MAC rate limits without leaving the PPE fast path.'));
+
+		/* 1. QDMA Hardware Traffic Shaping */
+		var hwqosDesc = _('Programs QDMA hardware HTB shaping and 8-band priority scheduling. Mutually exclusive with Software QoS (SQM).');
 		if (sqmActive)
-			hwqosDesc += ' ' + _('Software SQM is currently active. Disable SQM before enabling QDMA hardware QoS.');
+			hwqosDesc += ' ' + _('Software SQM is currently active. Disable SQM on the Software QoS (SQM) tab before enabling QDMA hardware QoS.');
 
-		s = m.section(form.NamedSection, 'hwqos', 'qos', _('Hardware QoS & RX coalescing'), hwqosDesc);
+		s = m.section(form.NamedSection, 'hwqos', 'qos', _('QDMA hardware traffic shaping'), hwqosDesc);
 		s.anonymous = true;
 		s.addremove = false;
 
@@ -73,31 +161,11 @@ return view.extend({
 		o.default = 'ets';
 		o.depends('enabled', '1');
 
-		o = s.option(form.Flag, 'adaptive_rx', _('Adaptive RX coalescing (net_dim)'),
-			_('Keeps 0 us / 1 packet latency at low load and raises hardware RX batching under sustained throughput.'));
-		o.default = '1';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'rx_usecs', _('Manual RX coalesce time (us)'),
-			_('Hardware 20 us tick granularity (0 to 5100 us).'));
-		o.default = '0';
-		o.placeholder = '0';
-		o.datatype = 'range(0,5100)';
-		o.depends('adaptive_rx', '0');
-
-		o = s.option(form.Value, 'rx_frames', _('Manual RX coalesce frames'),
-			_('Maximum frames buffered before raising an RX interrupt (0 to 255).'));
-		o.default = '1';
-		o.placeholder = '1';
-		o.datatype = 'range(0,255)';
-		o.depends('adaptive_rx', '0');
-
-		/* 2. Per-Client MAC Hardware Rate Limits */
-		s = m.section(form.TypedSection, 'hqos_client', _('Per-client MAC hardware rate limits'),
+		/* 2. Per-Client MAC Hardware Rate Limits (TableSection) */
+		s = m.section(form.TableSection, 'hqos_client', _('Per-client MAC hardware rate limits'),
 			_('Hardware TRTCM rate limiting on QDMA0 channels 16..31 (downlink) and global shaper meters (uplink). Supports up to 8 active clients.'));
 		s.anonymous = true;
 		s.addremove = true;
-		s.template = 'cbi/tblsection';
 
 		o = s.option(form.Flag, 'enabled', _('Enabled'));
 		o.default = '1';
@@ -121,6 +189,8 @@ return view.extend({
 		o = s.option(form.Value, 'comment', _('Note'));
 		o.placeholder = 'NAS';
 
-		return m.render();
+		return Promise.resolve(m.render()).then(function(mapNode) {
+			return insertStatusSection(mapNode, statusSection);
+		});
 	}
 });

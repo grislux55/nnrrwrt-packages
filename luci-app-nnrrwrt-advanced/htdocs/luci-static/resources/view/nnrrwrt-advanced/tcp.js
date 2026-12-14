@@ -41,7 +41,7 @@ return view.extend({
 		m = new form.Map('nnrrwrt_advanced', _('TCP Congestion'),
 			_('Select the Linux TCP congestion control algorithm written to /proc/sys/net/ipv4/tcp_congestion_control at start and reload.'));
 
-		s = m.section(form.NamedSection, 'main', 'nnrrwrt_advanced');
+		s = m.section(form.NamedSection, 'main', 'nnrrwrt_advanced', _('Congestion control settings'));
 		s.anonymous = true;
 		s.addremove = false;
 
@@ -55,7 +55,7 @@ return view.extend({
 
 		o = s.option(form.DummyValue, '_tcp_cong_running', _('Active in the running system'));
 		o.cfgvalue = function() {
-			return activeCong || _('Unknown');
+			return activeCong ? (labels[activeCong] || activeCong) : _('Unknown');
 		};
 
 		return m.render();

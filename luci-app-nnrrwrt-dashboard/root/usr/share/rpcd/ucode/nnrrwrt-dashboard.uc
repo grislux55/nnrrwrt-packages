@@ -672,17 +672,24 @@ function readServicesConfig(uci_ctx) {
 		});
 	}
 
-	if (access('/etc/config/sqm', 'r')) {
-		uci_ctx.load('sqm');
-		let sqm_en = false;
-		uci_ctx.foreach('sqm', 'queue', function(s) {
-			if (s.enabled == '1')
-				sqm_en = true;
-		});
+	if (access('/etc/config/sqm', 'r') || access('/etc/config/airoha_accel', 'r')) {
+		let qos_en = false;
+		if (access('/etc/config/sqm', 'r')) {
+			uci_ctx.load('sqm');
+			uci_ctx.foreach('sqm', 'queue', function(s) {
+				if (s.enabled == '1')
+					qos_en = true;
+			});
+		}
+		if (!qos_en && access('/etc/config/airoha_accel', 'r')) {
+			uci_ctx.load('airoha_accel');
+			if (uci_ctx.get('airoha_accel', 'hwqos', 'enabled') == '1')
+				qos_en = true;
+		}
 		push(items, {
-			id: 'sqm',
-			name: 'SQM QoS',
-			static_state: sqm_en ? 'active' : 'standby',
+			id: 'qos',
+			name: 'QoS & Rate Limit',
+			static_state: qos_en ? 'active' : 'standby',
 			path: 'admin/network/sqm'
 		});
 	}

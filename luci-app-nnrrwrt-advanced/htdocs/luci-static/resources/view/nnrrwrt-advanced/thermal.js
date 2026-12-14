@@ -64,6 +64,17 @@ function readZone(index) {
 	});
 }
 
+function insertStatusSection(mapNode, sectionNode) {
+	if (!mapNode || !sectionNode || typeof mapNode.querySelector !== 'function')
+		return mapNode;
+	var descrEl = mapNode.querySelector('.cbi-map-descr');
+	if (descrEl && descrEl.nextSibling)
+		mapNode.insertBefore(sectionNode, descrEl.nextSibling);
+	else
+		mapNode.appendChild(sectionNode);
+	return mapNode;
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
@@ -76,34 +87,35 @@ return view.extend({
 	render: function(data) {
 		var list = Array.isArray(data) ? data : [];
 		var zones = [list[0], list[1]].filter(Boolean);
+		var statusSection = null;
 		var m, s, o;
 
-		m = new form.Map('nnrrwrt_advanced', _('Thermal'),
+		m = new form.Map('nnrrwrt_advanced', _('Thermal Control'),
 			_('Configure CPU passive thermal throttling thresholds for AN7581 thermal zones. Changes take effect immediately and persist across reboots.'));
 
 		if (zones.length > 0) {
 			var rows = [
 				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th' }, _('Thermal zone')),
-					E('th', { 'class': 'th' }, _('Current temperature')),
-					E('th', { 'class': 'th' }, _('Active throttling')),
-					E('th', { 'class': 'th' }, _('Critical shutdown'))
+					E('th', { 'class': 'th left', 'width': '34%' }, _('Thermal zone')),
+					E('th', { 'class': 'th left', 'width': '22%' }, _('Current temperature')),
+					E('th', { 'class': 'th left', 'width': '22%' }, _('Active throttling')),
+					E('th', { 'class': 'th left', 'width': '22%' }, _('Critical shutdown'))
 				])
 			];
 			zones.forEach(function(z) {
 				rows.push(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td' }, z.label),
-					E('td', { 'class': 'td' }, z.temp_c !== null ? (z.temp_c.toFixed(1) + ' °C') : _('Unknown')),
-					E('td', { 'class': 'td' }, z.passive_c !== null ? (Math.round(z.passive_c) + ' °C') : '—'),
-					E('td', { 'class': 'td' }, z.critical_c !== null ? (Math.round(z.critical_c) + ' °C') : '—')
+					E('td', { 'class': 'td left' }, z.label),
+					E('td', { 'class': 'td left', 'style': 'font-variant-numeric:tabular-nums' },
+						z.temp_c !== null ? (z.temp_c.toFixed(1) + ' °C') : _('Unknown')),
+					E('td', { 'class': 'td left', 'style': 'font-variant-numeric:tabular-nums' },
+						z.passive_c !== null ? (Math.round(z.passive_c) + ' °C') : '—'),
+					E('td', { 'class': 'td left', 'style': 'font-variant-numeric:tabular-nums' },
+						z.critical_c !== null ? (Math.round(z.critical_c) + ' °C') : '—')
 				]));
 			});
-			m.description = E('div', {}, [
-				E('p', {}, m.description),
-				E('div', { 'class': 'cbi-section' }, [
-					E('h3', {}, _('Thermal status')),
-					E('table', { 'class': 'table' }, rows)
-				])
+			statusSection = E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Thermal status')),
+				E('table', { 'class': 'table' }, rows)
 			]);
 		}
 
@@ -118,6 +130,8 @@ return view.extend({
 		o.placeholder = '95';
 		o.rmempty = false;
 
-		return m.render();
+		return Promise.resolve(m.render()).then(function(mapNode) {
+			return insertStatusSection(mapNode, statusSection);
+		});
 	}
 });

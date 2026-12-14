@@ -86,6 +86,17 @@ function validateHexMark(sectionId, value) {
 	return _('Enter a valid decimal or hexadecimal mark (e.g. 0x100).');
 }
 
+function insertStatusSection(mapNode, sectionNode) {
+	if (!mapNode || !sectionNode || typeof mapNode.querySelector !== 'function')
+		return mapNode;
+	var descrEl = mapNode.querySelector('.cbi-map-descr');
+	if (descrEl && descrEl.nextSibling)
+		mapNode.insertBefore(sectionNode, descrEl.nextSibling);
+	else
+		mapNode.appendChild(sectionNode);
+	return mapNode;
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
@@ -101,10 +112,11 @@ return view.extend({
 		var ppeSum = parsePpeSummary(list[0]);
 		var npuStat = parseNpuStatus(list[1]);
 		var hqosStat = parseHqosClients(list[2]);
+		var statusSection = null;
 		var m, s, o;
 
 		m = new form.Map('airoha_accel', _('Hardware Offload'),
-			_('PPE sends a flow to hardware after its packet rate reaches the configured threshold. Lower values offload flows sooner; higher values keep short flows on the CPU.'));
+			_('Configure PPE flow offload thresholds, adaptive RX interrupt coalescing, and selective hardware offload bypass.'));
 
 		if (ppeSum.available || npuStat.available || hqosStat.available) {
 			var rows = [];
@@ -136,17 +148,15 @@ return view.extend({
 					E('td', { 'class': 'td left' }, hqosText)
 				]));
 			}
-			m.description = E('div', {}, [
-				E('p', {}, m.description),
-				E('div', { 'class': 'cbi-section' }, [
-					E('h3', {}, _('Hardware acceleration telemetry')),
-					E('table', { 'class': 'table' }, rows)
-				])
+			statusSection = E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Hardware acceleration telemetry')),
+				E('table', { 'class': 'table' }, rows)
 			]);
 		}
 
 		/* 1. PPE Binding Thresholds */
-		s = m.section(form.NamedSection, 'ppe', 'airoha_accel', _('Binding thresholds'));
+		s = m.section(form.NamedSection, 'ppe', 'airoha_accel', _('Binding thresholds'),
+			_('PPE sends a flow to hardware after its packet rate reaches the configured threshold. Lower values offload flows sooner; higher values keep short flows on the CPU.'));
 		s.anonymous = true;
 		s.addremove = false;
 
@@ -171,13 +181,38 @@ return view.extend({
 		o.rmempty = false;
 		o.depends('enabled', '1');
 
-		/* 2. Selective Hardware Offload */
+		/* 2. RX Interrupt Coalescing */
+		s = m.section(form.NamedSection, 'hwqos', 'qos', _('RX interrupt coalescing'));
+		s.anonymous = true;
+		s.addremove = false;
+
+		o = s.option(form.Flag, 'adaptive_rx', _('Adaptive RX coalescing (net_dim)'),
+			_('Keeps 0 us / 1 packet latency at low load and raises hardware RX batching under sustained throughput.'));
+		o.default = '1';
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'rx_usecs', _('Manual RX coalesce time (us)'),
+			_('Hardware 20 us tick granularity (0 to 5100 us).'));
+		o.default = '0';
+		o.placeholder = '0';
+		o.datatype = 'range(0,5100)';
+		o.depends('adaptive_rx', '0');
+
+		o = s.option(form.Value, 'rx_frames', _('Manual RX coalesce frames'),
+			_('Maximum frames buffered before raising an RX interrupt (0 to 255).'));
+		o.default = '1';
+		o.placeholder = '1';
+		o.datatype = 'range(0,255)';
+		o.depends('adaptive_rx', '0');
+
+		/* 3. Selective Hardware Offload */
 		s = m.section(form.NamedSection, 'selective', 'offload', _('Selective hardware offload'),
 			_('Skip PPE hardware flowtable for marked flows, tunnel interfaces, or specific UDP ports so local proxies and VPNs stay on the CPU path while other traffic stays offloaded.'));
 		s.anonymous = true;
 		s.addremove = false;
 
-		o = s.option(form.Flag, 'enabled', _('Enable selective bypass'));
+		o = s.option(form.Flag, 'enabled', _('Enable selective bypass'),
+			_('Keep matching traffic on the CPU software path while allowing all other flows to offload to PPE.'));
 		o.default = '0';
 		o.rmempty = false;
 
@@ -198,6 +233,8 @@ return view.extend({
 		o.datatype = 'port';
 		o.depends('enabled', '1');
 
-		return m.render();
+		return Promise.resolve(m.render()).then(function(mapNode) {
+			return insertStatusSection(mapNode, statusSection);
+		});
 	}
 });

@@ -1,0 +1,35 @@
+{
+	"admin/network/sqm": {
+		"title": "QoS & Rate Limit",
+		"order": 59,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-nnrrwrt-advanced" ]
+		}
+	},
+	"admin/network/sqm/hardware": {
+		"title": "Hardware QoS & Rate Limit",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "nnrrwrt-advanced/qos"
+		},
+		"depends": {
+			"acl": [ "luci-app-nnrrwrt-advanced" ],
+			"uci": { "airoha_accel": true }
+		}
+	},
+	"admin/network/sqm/software": {
+		"title": "Software QoS (SQM)",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "network/sqm"
+		},
+		"depends": {
+			"acl": [ "luci-app-sqm" ]
+		}
+	}
+}
