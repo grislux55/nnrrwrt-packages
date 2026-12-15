@@ -444,7 +444,10 @@ return view.extend({
 			E('h3', {}, isUbiBoard ? _('Critical UBI volume health') : _('Board data partition health')),
 			E('div', { 'class': 'cbi-section-descr' },
 				_('Read-only health status of board data and boot volumes (%s).').format(volNames)),
-			E('div', { 'class': summaryClass }, summaryText),
+			E('div', {
+				'class': summaryClass,
+				'style': 'margin: 0 var(--section-inset, 1.25rem); width: auto;'
+			}, summaryText),
 			ubiHealthNode,
 			E('table', { 'class': 'table' }, rows)
 		]);
@@ -663,27 +666,32 @@ return view.extend({
 				boardRows.push(E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Target storage')),
 					E('div', { 'class': 'cbi-value-field' }, [
-						selector,
-						E('button', {
-							'class': 'cbi-button cbi-button-action',
-							'disabled': m.readonly || null,
-							'click': ui.createHandlerFn(this, 'handleBoardDataUpload', storages, selector)
-						}, [ _('Upload and write') ])
+						E('div', {
+							'style': 'display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap, 0.5rem);'
+						}, [
+							selector,
+							E('button', {
+								'class': 'cbi-button cbi-button-action',
+								'disabled': m.readonly || null,
+								'click': ui.createHandlerFn(this, 'handleBoardDataUpload', storages, selector)
+							}, [ _('Upload and write') ])
+						])
 					])
 				]));
 
 				boardRows.push(E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Single volume export (read-only)')),
-					E('div', { 'class': 'cbi-value-field' },
-						storages.map(L.bind(function(storage) {
+					E('div', { 'class': 'cbi-value-field' }, [
+						E('div', {
+							'style': 'display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap, 0.5rem);'
+						}, storages.map(L.bind(function(storage) {
 							return E('button', {
 								'class': 'cbi-button cbi-button-action',
-								'style': 'margin-right: 0.5em;',
 								'disabled': m.readonly || null,
 								'click': ui.createHandlerFn(this, 'handleBoardDataExport', storage)
 							}, [ _('Download %s').format(storage.id + '.bin') ]);
-						}, this))
-					)
+						}, this)))
+					])
 				]));
 			}
 
@@ -691,20 +699,32 @@ return view.extend({
 				boardRows.push(E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, _('Board volume backup')),
 					E('div', { 'class': 'cbi-value-field' }, [
-						E('button', {
-							'class': 'cbi-button cbi-button-apply',
-							'disabled': m.readonly || null,
-							'click': ui.createHandlerFn(this, 'handleCriticalBackup', volumeStatus)
-						}, [ _('Download volume backup (.tar.gz)') ]),
-						E('div', { 'class': 'cbi-value-description' },
+						E('div', {
+							'style': 'display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap, 0.5rem);'
+						}, [
+							E('button', {
+								'class': 'cbi-button cbi-button-apply',
+								'disabled': m.readonly || null,
+								'click': ui.createHandlerFn(this, 'handleCriticalBackup', volumeStatus)
+							}, [ _('Download volume backup (.tar.gz)') ])
+						]),
+						E('div', {
+							'class': 'cbi-value-description',
+							'style': 'margin-top: 0.5rem;'
+						},
 							_('Streams a read-only archive of %s with SHA-256 MANIFEST.txt. If any volume is missing or unreadable, available volumes are still archived with a warning.').format(volNames))
 					])
 				]));
 			}
 
 			if (boardRows.length) {
-				sections.push(E('div', { 'class': 'cbi-section' },
-					[ E('h3', {}, _('PON board data')) ].concat(boardRows)));
+				sections.push(E('div', { 'class': 'cbi-section' }, [
+					E('h3', {}, _('PON board data')),
+					E('div', {
+						'class': 'cbi-section-node',
+						'style': 'display: flex; flex-direction: column; gap: var(--field-gap, 1rem); padding-block: var(--field-gap, 1rem);'
+					}, boardRows)
+				]));
 			}
 
 			return E([], sections);
