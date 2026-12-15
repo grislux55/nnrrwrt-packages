@@ -131,7 +131,9 @@ return view.extend({
 			E('div', { 'class': 'cbi-section-descr' },
 					_('TR-069 Fake isolates CWMP traffic in dedicated netifd routing tables and firewall zone tr069, applying ACS RPCs within the virtual model.')),
 			table,
-			E('div', { 'class': 'cbi-page-actions' }, [ btnInform, ' ', btnResetVirtual ])
+			E('div', {
+				'style': 'display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--control-gap, 0.5rem); padding: var(--field-gap, 1rem) var(--section-inset, 1.25rem);'
+			}, [ btnInform, btnResetVirtual ])
 		]);
 	},
 
@@ -182,10 +184,14 @@ return view.extend({
 			E('h3', {}, _('Sanitized /tmp Ring Audit Log')),
 			E('div', { 'class': 'cbi-section-descr' },
 					_('Stored in /tmp memory ring buffer with automatic credential redaction.')),
-			E('pre', {
-				'style': 'max-height: 240px; overflow-y: auto; padding: 8px; background: #1e1e1e; color: #dcdcdc; border-radius: 4px;'
-			}, logText || _('(empty)')),
-			E('div', { 'class': 'cbi-page-actions' }, [ btnClear ])
+			E('div', { 'style': 'padding: 0 var(--section-inset, 1.25rem) var(--field-gap, 1rem);' }, [
+				E('pre', {
+					'style': 'margin: 0 0 var(--field-gap, 1rem) 0; max-height: 240px; overflow-y: auto; padding: 12px; background: #1e1e1e; color: #dcdcdc; border-radius: var(--radius-control, 4px);'
+				}, logText || _('(empty)')),
+				E('div', {
+					'style': 'display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--control-gap, 0.5rem);'
+				}, [ btnClear ])
+			])
 		]);
 	},
 
