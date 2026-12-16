@@ -313,11 +313,15 @@ function readAccelStatic(uci_ctx) {
 		});
 	}
 
-	let packet_steering = 0;
+	// LuCI omits network.@globals[0].packet_steering when saved with its
+	// default value '1', matching netifd/packet-steering.uc semantics.
+	let packet_steering = 1;
 	if (access('/etc/config/network', 'r')) {
 		uci_ctx.load('network');
 		uci_ctx.foreach('network', 'globals', function(s) {
-			packet_steering = +(s.packet_steering || 0);
+			packet_steering = (s.packet_steering != null && s.packet_steering != '')
+				? +s.packet_steering
+				: 1;
 		});
 	}
 
